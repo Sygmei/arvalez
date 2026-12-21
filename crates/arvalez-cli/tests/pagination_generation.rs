@@ -143,10 +143,11 @@ fn run_nushell(out: &Path, grouped: bool) {
 }
 
 #[test]
-fn every_language_rejects_pagination_name_collisions_before_writing() {
+fn every_language_renames_colliding_pagination_helpers() {
     let dir = tempdir().unwrap();
     let mut spec: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/pagination.json")).unwrap();
+    // An operation named like another operation's `collect` helper.
     let mut operation = spec["paths"]["/{tenant}/PageZero"].clone();
     operation["get"]["operationId"] = "PageZeroCollect".into();
     spec["paths"]["/{tenant}/Collision"] = operation;
@@ -156,7 +157,14 @@ fn every_language_rejects_pagination_name_collisions_before_writing() {
         include_str!("fixtures/pagination.toml"),
     )
     .unwrap();
-    for target in ["go", "python", "python-mini", "typescript", "nushell"] {
+    // The operation keeps its public name and the helper takes the next one.
+    for (target, file, operation, helper) in [
+        ("go", "pagination.go", "func (c *Client) PageZeroCollect(ctx context.Context, params *PageZeroCollectParams,", "func (c *Client) PageZeroCollect2(ctx context.Context, params *PageZeroParams,"),
+        ("python", "src/sdk/client.py", "    def page_zero_collect(self, ", "    def page_zero_collect_2(self, *"),
+        ("python-mini", "src/sdk/client.py", "    def page_zero_collect(\n", "    def page_zero_collect_2(self, *"),
+        ("typescript", "src/client.ts", "  async PageZeroCollect(params: PageZeroCollectParams", "  async PageZeroCollect2(params: Omit<PageZeroParams,"),
+        ("nushell", "client.nu", "export def \"page-zero-collect\" [", "export def \"page-zero-collect-2\" ["),
+    ] {
         let out = dir.path().join(target);
         let output = Command::new(env!("CARGO_BIN_EXE_arvalez-cli"))
             .args([
@@ -169,11 +177,14 @@ fn every_language_rejects_pagination_name_collisions_before_writing() {
             .current_dir(dir.path())
             .output()
             .unwrap();
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !output.status.success() && error.contains("pagination helper name collision"),
-            "{target}: {error}"
-        );
-        assert!(!out.exists());
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{target}: {log}");
+        assert!(log.contains("operation helper PageZero (collect) is emitted as"), "{target}: {log}");
+        let mut text = fs::read_to_string(out.join(file)).unwrap();
+        if target == "go" {
+            text.push_str(&fs::read_to_string(out.join("client.go")).unwrap());
+        }
+        assert!(text.contains(operation), "{target} lacks {operation:?}:\n{text}");
+        assert!(text.contains(helper), "{target} lacks {helper:?}:\n{text}");
     }
 }

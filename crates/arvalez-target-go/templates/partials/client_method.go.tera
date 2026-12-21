@@ -1,7 +1,7 @@
 {%- set op = op | go_operation(types=input_types) -%}
-{%- set method_name = op.name | go_exported -%}
-{%- set raw_method_name = method_name ~ "Raw" -%}
-{%- set request_method_name = "execute" ~ method_name -%}
+{%- set method_name = op.names.method -%}
+{%- set raw_method_name = op.names.raw -%}
+{%- set request_method_name = op.names.execute -%}
 {%- set return_shape = op | go_return_shape -%}
 {%- set path_params = op | go_path_params -%}
 {%- set query_params = op.params | filter(attribute="location", value="query") -%}

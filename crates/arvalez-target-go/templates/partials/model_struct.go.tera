@@ -4,7 +4,7 @@ type {{ model.name | go_exported }} {{ model.base | go_type }}
 {% else -%}
 type {{ model.name | go_exported }} struct {
 {%- for field in model.fields %}
-	{{ field.name | go_exported }} {{ field | go_field_type }} {{ field | go_json_tag }}
+	{{ field | go_field_name }} {{ field | go_field_type }} {{ field | go_json_tag }}
 {%- endfor %}
 }
 {% set input_type = model.name | go_exported %}

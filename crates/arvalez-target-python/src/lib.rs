@@ -7,16 +7,18 @@
 
 use std::collections::HashMap;
 
-use arvalez_target_core::{operation_with_identifiers, to_pascal_case, to_snake_identifier};
+use arvalez_target_core::{operation_with_identifiers, to_pascal_case};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tera::Tera;
 
+mod names;
 mod sanitize;
 #[cfg(test)]
 mod tests;
 
 pub use arvalez_target_core::{CommonConfig, GeneratedFile};
+pub use names::{Names, names};
 use sanitize::is_python_keyword;
 use sanitize::sanitize_subsection_name;
 pub use sanitize::{sanitize_class_name, sanitize_identifier};
@@ -90,17 +92,14 @@ pub fn register_filters(tera: &mut Tera) {
         arvalez_target_core::validate_pagination_helper_names(v, sanitize_identifier, &["_paginator", "_collect"], &["_arvalez_pagination", "_arvalez_pagination_specs", "_arvalez_pagination_types"]).map(Value::Bool)
     });
     tera.register_filter("py_operation", |v: &Value, _: &HashMap<String, Value>| {
-        Ok(operation_with_identifiers(
-            v,
-            &["self", "body", "request_options", "_suppress_deprecation_warning", "url", "params", "headers", "request_kwargs", "response"],
-            |name| {
-                let mut identifier = to_snake_identifier(name);
-                if is_python_keyword(&identifier) {
-                    identifier.push('_');
-                }
-                identifier
-            },
-        ))
+        let mut operation =
+            operation_with_identifiers(v, names::RESERVED_PARAMETERS, names::parameter_identifier);
+        operation["names"] = operation_names(v);
+        Ok(operation)
+    });
+    // {{ field | py_field_name }} — the attribute name, unique within its model
+    tera.register_filter("py_field_name", |v: &Value, _: &HashMap<String, Value>| {
+        Ok(Value::String(arvalez_target_core::field_identifier(v, names::field_identifier)))
     });
     // {{ type_ref | py_type }} — TypeRef JSON → Python type annotation (models context)
     // {{ type_ref | py_type(context="client_input") }} — client input annotation
@@ -199,7 +198,11 @@ pub fn register_filters(tera: &mut Tera) {
     });
 
     // {{ "/users/{userId}" | py_fstring }} → "/users/{quote(str(user_id), safe='')}"
-    tera.register_filter("py_fstring", |v: &Value, _: &HashMap<String, Value>| {
+    // With `identifiers=true` the placeholders already are Python identifiers
+    // (the path of an operation view) and are used as they are, through the
+    // private aliases a parameter cannot shadow: "/users/{_quote(_str(user_id), safe='')}"
+    tera.register_filter("py_fstring", |v: &Value, args: &HashMap<String, Value>| {
+        let identifiers = args.get("identifiers").and_then(Value::as_bool) == Some(true);
         let path = v.as_str().unwrap_or("");
         let mut out = String::with_capacity(path.len());
         let mut chars = path.chars().peekable();
@@ -213,8 +216,13 @@ pub fn register_filters(tera: &mut Tera) {
                     name.push(nc);
                 }
                 out.push('{');
-                out.push_str("quote(str(");
-                out.push_str(&sanitize_identifier(&name));
+                if identifiers {
+                    out.push_str("_quote(_str(");
+                    out.push_str(&name);
+                } else {
+                    out.push_str("quote(str(");
+                    out.push_str(&sanitize_identifier(&name));
+                }
                 out.push_str("), safe='')");
                 out.push('}');
             } else if ch == '"' {
@@ -368,7 +376,7 @@ fn py_literal(value: &Value) -> String {
 
 // ── TypeRef → Python type ─────────────────────────────────────────────────────
 
-fn type_ref_to_py(
+pub(crate) fn type_ref_to_py(
     v: &Value,
     context: &str,
     format: Option<&str>,
@@ -459,6 +467,20 @@ fn type_ref_to_py(
     }
 }
 
+/// The method names of an operation view: the allocated ones, or the names
+/// derived from the operation alone when the IR was not prepared for Python.
+fn operation_names(op: &Value) -> Value {
+    let stored = |key: &str| arvalez_target_core::operation_name(op, key).map(str::to_owned);
+    let method =
+        stored("method").unwrap_or_else(|| sanitize_identifier(op["name"].as_str().unwrap_or("")));
+    serde_json::json!({
+        "raw": stored("raw").unwrap_or_else(|| format!("_{method}_raw")),
+        "paginator": stored("paginator").unwrap_or_else(|| format!("{method}_paginator")),
+        "collect": stored("collect").unwrap_or_else(|| format!("{method}_collect")),
+        "method": method,
+    })
+}
+
 // ── Tag groups ────────────────────────────────────────────────────────────────
 
 fn operation_primary_tag(op: &Value) -> Option<String> {
@@ -483,8 +505,15 @@ fn compute_tag_groups(ops: &[Value]) -> Vec<Value> {
     groups
         .into_iter()
         .map(|(tag, group_ops)| {
-            let class_base_name = sanitize_class_name(&tag);
-            let property_name = sanitize_subsection_name(&tag);
+            let group = &group_ops[0]["attributes"][arvalez_target_core::GROUP];
+            let class_base_name = group["class_base_name"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| sanitize_class_name(&tag));
+            let property_name = group["property_name"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| sanitize_subsection_name(&tag));
             serde_json::json!({
                 "tag": tag,
                 "property_name": property_name,
@@ -505,4 +534,5 @@ arvalez_target_core::declare_target! {
     filters:   register_filters,
     model_target: arvalez_target_core::ModelTarget::Python,
     model_identifier: sanitize_class_name,
+    names: names,
 }

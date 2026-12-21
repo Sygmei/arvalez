@@ -9,7 +9,10 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tera::Tera;
-use arvalez_target_core::operation_with_identifiers;
+use arvalez_target_core::{Scope, Suffix};
+
+mod names;
+pub use names::{Names, names};
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
@@ -57,22 +60,17 @@ pub fn register_filters(tera: &mut Tera) {
     tera.register_filter("validate_pagination_helpers", |v: &Value, _: &HashMap<String, Value>| {
         arvalez_target_core::validate_pagination_helper_names(v, sanitize_command, &["-paginator", "-collect"], &["arvalez-pagination-pages", "arvalez-pagination-value"]).map(Value::Bool)
     });
-    tera.register_filter("nu_operation", |v: &Value, _: &HashMap<String, Value>| {
-        let mut view = operation_with_identifiers(
-            v,
-            &["base_url", "path", "full_url", "query_parts", "headers", "body"],
-            sanitize_variable,
-        );
-        // Allocate paginator locals without renaming public flags.
-        for base in ["pagination_state", "pagination_spec"] {
-            let mut identifier = base.to_owned();
-            while view["params"].as_array().into_iter().flatten()
-                .any(|p| p["identifier"].as_str() == Some(identifier.as_str())) {
-                identifier.push('_');
-            }
-            view[format!("{base}_identifier")] = Value::String(identifier);
-        }
+    // {{ op | nu_operation(group_by_tag=group_by_tag) }} — operation view with
+    // variable names, flag names, local names and command names
+    tera.register_filter("nu_operation", |v: &Value, args: &HashMap<String, Value>| {
+        let mut view = operation_view(v);
+        let grouped = args.get("group_by_tag").and_then(Value::as_bool) == Some(true);
+        view["names"] = command_names(v, grouped);
         Ok(view)
+    });
+    // {{ field | nu_field_var }} — the variable of a record constructor argument
+    tera.register_filter("nu_field_var", |v: &Value, _: &HashMap<String, Value>| {
+        Ok(Value::String(field_variable(v)))
     });
     // {{ type_ref | nu_type }} — TypeRef JSON → Nushell type annotation
     tera.register_filter("nu_type", |v: &Value, _: &HashMap<String, Value>| {
@@ -92,7 +90,10 @@ pub fn register_filters(tera: &mut Tera) {
         Ok(Value::String(sanitize_command(v.as_str().unwrap_or(""))))
     });
     // {{ "/users/{userId}" | nu_path }} → "/users/($user_id)"
-    tera.register_filter("nu_path", |v: &Value, _: &HashMap<String, Value>| {
+    // With `identifiers=true` the placeholders already are variable names
+    // (the path of an operation view) and are used as they are.
+    tera.register_filter("nu_path", |v: &Value, args: &HashMap<String, Value>| {
+        let identifiers = args.get("identifiers").and_then(Value::as_bool) == Some(true);
         let path = v.as_str().unwrap_or("");
         let mut out = String::with_capacity(path.len());
         let mut chars = path.chars().peekable();
@@ -107,7 +108,11 @@ pub fn register_filters(tera: &mut Tera) {
                 }
                 out.push('(');
                 out.push('$');
-                out.push_str(&sanitize_variable(&name));
+                if identifiers {
+                    out.push_str(&name);
+                } else {
+                    out.push_str(&sanitize_variable(&name));
+                }
                 out.push(')');
             } else {
                 out.push(ch);
@@ -127,9 +132,8 @@ pub fn register_filters(tera: &mut Tera) {
         let parts: Vec<String> = fields
             .iter()
             .map(|f| {
-                let name = f.get("name").and_then(Value::as_str).unwrap_or("field");
                 let type_val = f.get("type_ref").unwrap_or(&Value::Null);
-                format!("{}: {}", sanitize_variable(name), if f["nullable"] == true && f["attributes"][arvalez_target_core::ALWAYS_PRESENT] == true { "any".into() } else { type_ref_to_nu(type_val) })
+                format!("{}: {}", field_variable(f), if f["nullable"] == true && f["attributes"][arvalez_target_core::ALWAYS_PRESENT] == true { "any".into() } else { type_ref_to_nu(type_val) })
             })
             .collect();
         Ok(Value::String(format!("record<{}>", parts.join(", "))))
@@ -185,7 +189,7 @@ fn split_words(name: &str) -> Vec<String> {
     words
 }
 
-fn sanitize_variable(name: &str) -> String {
+pub(crate) fn sanitize_variable(name: &str) -> String {
     let words = split_words(name);
     let candidate = if words.is_empty() { "value".into() } else { words.join("_") };
     if candidate.chars().next().is_some_and(|c| c.is_ascii_digit()) {
@@ -197,7 +201,110 @@ fn sanitize_variable(name: &str) -> String {
     }
 }
 
-fn sanitize_command(name: &str) -> String {
+/// The variable of a parameter, before deduplication. Keywords are valid
+/// parameter names in Nushell; only its own variables are not.
+pub(crate) fn variable_name(name: &str) -> String {
+    let words = split_words(name);
+    let candidate = if words.is_empty() { "value".into() } else { words.join("_") };
+    if candidate.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        format!("_{candidate}")
+    } else {
+        candidate
+    }
+}
+
+/// Locals of a generated command body. They are named after the parameters
+/// are, so that every flag keeps the name its variable needs.
+const LOCALS: &[&str] = &[
+    "path",
+    "full_url",
+    "query_parts",
+    "headers",
+    "pagination_state",
+    "pagination_spec",
+];
+
+/// An operation with a variable and a flag name per parameter, the names of
+/// the body's locals, and its path rewritten to use the variables.
+pub(crate) fn operation_view(operation: &Value) -> Value {
+    let mut view = operation.clone();
+    let mut scope = Scope::new(names::RESERVED_VARIABLES.iter().copied());
+    let mut in_path = HashMap::new();
+    let mut anywhere = HashMap::new();
+    if let Some(params) = view["params"].as_array_mut() {
+        for param in params {
+            let name = param["name"].as_str().unwrap_or("").to_owned();
+            let identifier = scope.claim(&variable_name(&name), Suffix::SnakeNumber);
+            if param["location"] == "path" {
+                in_path.entry(name.clone()).or_insert_with(|| identifier.clone());
+            }
+            anywhere.entry(name).or_insert_with(|| identifier.clone());
+            // `--some-flag` binds `$some_flag`; a leading underscore stays.
+            let start = identifier.len() - identifier.trim_start_matches('_').len();
+            let flag = format!("{}{}", &identifier[..start], identifier[start..].replace('_', "-"));
+            param["flag"] = Value::String(flag);
+            param["identifier"] = Value::String(identifier);
+        }
+    }
+    for local in LOCALS {
+        view[format!("{local}_identifier")] = Value::String(scope.claim(local, Suffix::Underscore));
+    }
+    let mut path = String::new();
+    let mut rest = operation["path"].as_str().unwrap_or("");
+    while let Some(open) = rest.find('{') {
+        let Some(close) = rest[open..].find('}') else { break };
+        let name = &rest[open + 1..open + close];
+        path.push_str(&rest[..=open]);
+        path.push_str(in_path.get(name).or_else(|| anywhere.get(name)).map_or(name, String::as_str));
+        path.push('}');
+        rest = &rest[open + close + 1..];
+    }
+    path.push_str(rest);
+    view["path"] = Value::String(path);
+    view
+}
+
+/// The command of an operation, before deduplication. Nushell reads a bare
+/// number or file size (`1`, `1.5`, `10kb`) as a literal, not as a command
+/// name, so such a name gets a word in front.
+pub(crate) fn operation_command(name: &str) -> String {
+    let command = sanitize_command(name);
+    let unit = command.trim_start_matches(|c: char| c.is_ascii_digit());
+    let exponent = unit.strip_prefix('e').is_some_and(|digits| {
+        !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+    });
+    let literal = unit.len() < command.len()
+        && (exponent
+            || matches!(
+                unit,
+                "" | "b" | "kb" | "mb" | "gb" | "tb" | "pb" | "eb" | "kib" | "mib" | "gib" | "tib" | "pib" | "eib"
+            ));
+    if literal { format!("op-{command}") } else { command }
+}
+
+/// The command names of an operation: the allocated ones, or the names
+/// derived from the operation alone when the IR was not prepared for Nushell.
+fn command_names(operation: &Value, grouped: bool) -> Value {
+    let stored = |key: &str| arvalez_target_core::operation_name(operation, key).map(str::to_owned);
+    let command = stored("method").unwrap_or_else(|| {
+        let name = operation_command(operation["name"].as_str().unwrap_or(""));
+        match operation["attributes"]["tags"][0].as_str().filter(|_| grouped) {
+            Some(tag) => format!("{} {name}", sanitize_command(tag)),
+            None => name,
+        }
+    });
+    serde_json::json!({
+        "paginator": stored("paginator").unwrap_or_else(|| format!("{command}-paginator")),
+        "collect": stored("collect").unwrap_or_else(|| format!("{command}-collect")),
+        "command": command,
+    })
+}
+
+fn field_variable(field: &Value) -> String {
+    arvalez_target_core::field_identifier(field, sanitize_variable)
+}
+
+pub(crate) fn sanitize_command(name: &str) -> String {
     let words = split_words(name);
     if words.is_empty() { "command".into() } else { words.join("-") }
 }
@@ -218,6 +325,7 @@ arvalez_target_core::declare_target! {
     filters:   register_filters,
     model_target: arvalez_target_core::ModelTarget::Nushell,
     model_identifier: sanitize_command,
+    names: names,
 }
 
 #[cfg(test)]

@@ -11,8 +11,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tera::Tera;
 
+mod names;
 #[cfg(test)]
 mod tests;
+
+pub use names::{Names, names};
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
@@ -57,17 +60,21 @@ pub fn register_filters(tera: &mut Tera) {
         arvalez_target_core::validate_pagination_helper_names(v, |name| { let mut name = to_snake_identifier(name); if is_python_keyword(&name) { name.push('_'); } name }, &["_paginator", "_collect"], &["_arvalez_pagination", "_arvalez_pagination_specs", "_arvalez_pagination_types"]).map(Value::Bool)
     });
     tera.register_filter("pymini_operation", |v: &Value, _: &HashMap<String, Value>| {
-        Ok(operation_with_identifiers(
-            v,
-            &["self", "body", "url", "params", "headers", "response"],
-            |name| {
-                let mut identifier = to_snake_identifier(name);
-                if is_python_keyword(&identifier) {
-                    identifier.push('_');
-                }
-                identifier
-            },
-        ))
+        let mut operation =
+            operation_with_identifiers(v, names::RESERVED_PARAMETERS, names::parameter_identifier);
+        let stored = |key: &str| arvalez_target_core::operation_name(v, key).map(str::to_owned);
+        let method = stored("method")
+            .unwrap_or_else(|| names::parameter_identifier(v["name"].as_str().unwrap_or("")));
+        operation["names"] = serde_json::json!({
+            "paginator": stored("paginator").unwrap_or_else(|| format!("{method}_paginator")),
+            "collect": stored("collect").unwrap_or_else(|| format!("{method}_collect")),
+            "method": method,
+        });
+        Ok(operation)
+    });
+    // {{ field | py_field_name }} — the attribute name, unique within its model
+    tera.register_filter("py_field_name", |v: &Value, _: &HashMap<String, Value>| {
+        Ok(Value::String(arvalez_target_core::field_identifier(v, names::field_identifier)))
     });
     // {{ type_ref | py_type }} — TypeRef JSON → Python type annotation
     tera.register_filter("py_type", |v: &Value, args: &HashMap<String, Value>| {
@@ -138,7 +145,10 @@ pub fn register_filters(tera: &mut Tera) {
         },
     );
     // {{ "/users/{userId}" | py_fstring }} → "/users/{user_id}" (sanitises param names)
-    tera.register_filter("py_fstring", |v: &Value, _: &HashMap<String, Value>| {
+    // With `identifiers=true` the placeholders already are Python identifiers
+    // (the path of an operation view) and are used as they are.
+    tera.register_filter("py_fstring", |v: &Value, args: &HashMap<String, Value>| {
+        let identifiers = args.get("identifiers").and_then(Value::as_bool) == Some(true);
         let path = v.as_str().unwrap_or("");
         let mut out = String::with_capacity(path.len());
         let mut chars = path.chars().peekable();
@@ -152,7 +162,11 @@ pub fn register_filters(tera: &mut Tera) {
                     name.push(nc);
                 }
                 out.push('{');
-                out.push_str(&to_snake_identifier(&name));
+                if identifiers {
+                    out.push_str(&name);
+                } else {
+                    out.push_str(&to_snake_identifier(&name));
+                }
                 out.push('}');
             } else {
                 out.push(ch);
@@ -199,7 +213,7 @@ fn py_literal(value: &Value) -> String {
 
 // ── TypeRef → Python type ─────────────────────────────────────────────────────
 
-fn type_ref_to_py_prefix(v: &Value, prefix: &str) -> String {
+pub(crate) fn type_ref_to_py_prefix(v: &Value, prefix: &str) -> String {
     match v.get("kind").and_then(Value::as_str) {
         Some("primitive") => match v["name"].as_str().unwrap_or("any") {
             "string" => "str",
@@ -268,7 +282,7 @@ const PYTHON_KEYWORDS: &[&str] = &[
     "with", "yield", "type", "match", "case",
 ];
 
-fn is_python_keyword(s: &str) -> bool {
+pub(crate) fn is_python_keyword(s: &str) -> bool {
     PYTHON_KEYWORDS.contains(&s)
 }
 
@@ -278,4 +292,5 @@ arvalez_target_core::declare_target! {
     filters:   register_filters,
     model_target: arvalez_target_core::ModelTarget::Python,
     model_identifier: arvalez_target_core::to_pascal_case,
+    names: names,
 }

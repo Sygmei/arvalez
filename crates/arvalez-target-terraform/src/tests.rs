@@ -408,12 +408,31 @@ fn validates_attribute_and_sdk_collisions() {
             ..Default::default()
         },
     );
-    assert!(
-        generate(&ir, None, &common, &config)
-            .unwrap_err()
-            .to_string()
-            .contains("SDK field")
-    );
+    // The SDK gives both fields their own name, and the adapters follow it.
+    let files = generate(&ir, None, &common, &config).unwrap();
+    let adapters = &files
+        .iter()
+        .find(|file| file.path.ends_with("adapters.go"))
+        .unwrap()
+        .contents;
+    assert!(adapters.contains("value.AB,") || adapters.contains("value.AB)"), "{adapters}");
+    assert!(adapters.contains("value.AB2"), "{adapters}");
+}
+
+#[test]
+fn follows_sdk_names_for_models_that_collide_with_its_runtime() {
+    let (mut ir, mut config, common) = fixture();
+    let mut client = ir.models[0].clone();
+    client.id = "model.client".into();
+    client.name = "Client".into();
+    ir.models.push(client);
+    config
+        .models
+        .insert("Client".into(), config.models["Widget"].clone());
+    let files = generate(&ir, None, &common, &config).unwrap();
+    let text: String = files.iter().map(|file| file.contents.as_str()).collect();
+    assert!(text.contains("sdk.ClientModel"), "{text}");
+    assert!(!text.contains("sdk.Client]") && !text.contains("*sdk.Client,"));
 }
 
 #[test]

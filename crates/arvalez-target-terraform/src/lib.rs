@@ -5,7 +5,9 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use arvalez_ir::{CoreIr, Field, Model, ModelKind, TypeRef};
 use arvalez_target_core::{CommonConfig, GeneratedFile};
-use arvalez_target_go::{model_field_is_pointer, model_identifier, model_value_type};
+use arvalez_target_go::{
+    model_field_identifier, model_field_is_pointer, model_identifier, model_value_type,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -297,9 +299,11 @@ impl<'a> Resolver<'a> {
         resolver
     }
     fn options(&self, model: &Model, field: &Field) -> FieldOptions {
+        // Overrides are keyed by specification names, not by the names the
+        // SDK emits for models that collide with something.
         self.config
             .models
-            .get(&model.name)
+            .get(arvalez_target_core::original_model_name(model))
             .and_then(|m| m.fields.get(&field.name))
             .or_else(|| {
                 model
@@ -438,7 +442,7 @@ impl<'a> Resolver<'a> {
                     model.name
                 );
             }
-            let go = model_identifier(&field.name);
+            let go = model_field_identifier(field);
             if !go_names.insert(go.clone()) {
                 bail!("model {} has colliding SDK field {go:?}", model.name);
             }
@@ -471,12 +475,14 @@ pub fn generate(
     common: &CommonConfig,
     config: &TargetConfig,
 ) -> Result<Vec<GeneratedFile>> {
-    let prepared = arvalez_target_core::prepare_response_models(
+    let mut prepared = arvalez_target_core::prepare_response_models(
         ir,
         &common.models,
         arvalez_target_core::ModelTarget::Go,
         model_identifier,
     )?;
+    // Refer to SDK types and fields by the names the Go SDK emits for them.
+    arvalez_target_go::resolve_model_names(&mut prepared, &mut Vec::new())?;
     let ir = &prepared;
     let mut resolved = std::borrow::Cow::Borrowed(config);
     if config.sdk_version == "current" {
@@ -555,7 +561,7 @@ pub fn generate(
         let model = ir
             .models
             .iter()
-            .find(|m| &m.name == name)
+            .find(|m| arvalez_target_core::original_model_name(m) == name)
             .with_context(|| format!("unknown Terraform model override {name:?}"))?;
         for field in options.fields.keys() {
             if !model.fields.iter().any(|f| &f.name == field) {

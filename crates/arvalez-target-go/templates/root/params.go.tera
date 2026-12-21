@@ -13,7 +13,7 @@ import "io"
 {%- for op in operations %}
 {%- set op = op | go_operation(types=input_types) %}
 
-// {{ op.params_type }} contains the inputs for {{ op.name | go_exported }}.
+// {{ op.params_type }} contains the inputs for {{ op.names.method }}.
 // Required value fields are always sent, including their zero values.
 type {{ op.params_type }} struct {
 {%- for field in op.input_fields %}

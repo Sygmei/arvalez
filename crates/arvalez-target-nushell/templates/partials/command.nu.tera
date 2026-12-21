@@ -1,19 +1,9 @@
-{%- set op = op | nu_operation -%}
+{%- set op = op | nu_operation(group_by_tag=group_by_tag) -%}
 {%- set path_params = op.params | filter(attribute="location", value="path") -%}
 {%- set query_params = op.params | filter(attribute="location", value="query") -%}
 {%- set header_params = op.params | filter(attribute="location", value="header") -%}
 {%- set flag_params = query_params | concat(with=header_params) -%}
-{%- set_global _cmd = op.name | nu_cmd -%}
-{%- set_global _tag = "" -%}
-{%- if group_by_tag -%}
-{%- set_global _op_tags = op.attributes.tags | default(value=[]) -%}
-{%- if _op_tags | length > 0 -%}
-{%- set_global _tag = _op_tags | first | nu_cmd -%}
-{%- if _tag -%}
-{%- set_global _cmd = _tag ~ " " ~ _cmd -%}
-{%- endif -%}
-{%- endif -%}
-{%- endif -%}
+{%- set_global _cmd = op.names.command -%}
 {%- set_global _found_2xx = false -%}
 {%- set_global _return_type = "any" -%}
 {%- for r in op.responses -%}
@@ -27,10 +17,10 @@
 {% if op.attributes.summary %}# {{ op.attributes.summary | trim }}
 {% endif %}{% if op.attributes.deprecated %}# Deprecated: This operation is deprecated.
 {% endif %}export def "{{ _cmd }}" [
-{% for p in path_params %}    {{ p.identifier | default(value=p.name) }}: {{ p.type_ref | nu_type }}{% if p.attributes.description %}  # {{ p.attributes.description | trim }}{% endif %}
+{% for p in path_params %}    {{ p.identifier }}: {{ p.type_ref | nu_type }}{% if p.attributes.description %}  # {{ p.attributes.description | trim }}{% endif %}
 
 {% endfor %}    --base-url: string = "{{ default_base_url }}"
-{% for p in flag_params %}    --{{ p.name | nu_cmd }}: {{ p.type_ref | nu_flag_type }}{% if p.attributes.description %}  # {{ p.attributes.description | trim }}{% endif %}
+{% for p in flag_params %}    --{{ p.flag }}: {{ p.type_ref | nu_flag_type }}{% if p.attributes.description %}  # {{ p.attributes.description | trim }}{% endif %}
 
 {% endfor %}{% if op.request_body %}    --body: {% if op.request_body.type_ref %}{{ op.request_body.type_ref | nu_type }}{% else %}any{% endif %}
 {% endif %}]: nothing -> {{ _return_type }} {

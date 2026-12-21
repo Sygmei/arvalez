@@ -14,6 +14,8 @@ mod model_policy;
 pub use model_policy::*;
 mod pagination;
 pub use pagination::*;
+mod naming;
+pub use naming::*;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -568,6 +570,10 @@ macro_rules! declare_target {
             model_target: $crate::ModelTarget::TypeScript, model_identifier: $crate::to_pascal_case }
     };
     (config: $config_ty:ty, templates: $templates:expr, filters: $filters:expr, model_target: $model_target:expr, model_identifier: $model_identifier:path $(,)?) => {
+        $crate::declare_target! { config: $config_ty, templates: $templates, filters: $filters,
+            model_target: $model_target, model_identifier: $model_identifier, names: $crate::keep_names }
+    };
+    (config: $config_ty:ty, templates: $templates:expr, filters: $filters:expr, model_target: $model_target:expr, model_identifier: $model_identifier:path, names: $names:path $(,)?) => {
         /// Generate all output files for the given IR and config.
         ///
         /// - `template_dir` overrides built-in templates found on disk.
@@ -578,7 +584,19 @@ macro_rules! declare_target {
             common: &$crate::CommonConfig,
             config: &$config_ty,
         ) -> $crate::anyhow::Result<::std::vec::Vec<$crate::GeneratedFile>> {
-            let prepared = $crate::prepare_generation_ir(ir, common, $model_target, $model_identifier)?;
+            ::std::result::Result::Ok(generate_with_renames(ir, template_dir, common, config)?.0)
+        }
+
+        /// Like [`generate`], and also returns every specification name that
+        /// is emitted under a different identifier to avoid a collision.
+        pub fn generate_with_renames(
+            ir: &$crate::arvalez_ir::CoreIr,
+            template_dir: ::std::option::Option<&::std::path::Path>,
+            common: &$crate::CommonConfig,
+            config: &$config_ty,
+        ) -> $crate::anyhow::Result<(::std::vec::Vec<$crate::GeneratedFile>, ::std::vec::Vec<$crate::Rename>)> {
+            let names = $names(config);
+            let (prepared, renames) = $crate::prepare_named_generation_ir(ir, common, $model_target, $model_identifier, &names)?;
             let ir = &prepared;
             let mut tera = $crate::load_templates(template_dir, $templates)?;
             $filters(&mut tera);
@@ -587,7 +605,7 @@ macro_rules! declare_target {
                 Some(dir) => $crate::collect_erased_root_templates(dir, $templates),
                 None => ::std::vec::Vec::new(),
             };
-            $crate::render_root_templates(
+            let files = $crate::render_root_templates(
                 &tera,
                 ir,
                 $crate::tera::Context::new(),
@@ -595,7 +613,8 @@ macro_rules! declare_target {
                 common,
                 &config_val,
                 &erased,
-            )
+            )?;
+            ::std::result::Result::Ok((files, renames))
         }
 
         pub use $crate::write_files as write_package;
@@ -671,6 +690,17 @@ macro_rules! declare_target {
 pub fn register_casing_filters(tera: &mut Tera) {
     tera.register_filter("array_encoding", |v: &Value, _: &HashMap<String, Value>| {
         array_parameter_encoding(v)
+    });
+    // {{ model.values | enum_members }} → [{name, value}] with one distinct constant name per value
+    tera.register_filter("enum_members", |v: &Value, _: &HashMap<String, Value>| {
+        let values = v.as_array().map(Vec::as_slice).unwrap_or(&[]);
+        Ok(Value::Array(
+            enum_member_names(values)
+                .into_iter()
+                .zip(values)
+                .map(|(name, value)| serde_json::json!({ "name": name, "value": value }))
+                .collect(),
+        ))
     });
     tera.register_filter("snake_case", |v: &Value, _: &HashMap<String, Value>| {
         Ok(Value::String(to_snake_case(v.as_str().unwrap_or(""))))

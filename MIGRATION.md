@@ -120,6 +120,63 @@ Custom templates should be updated together with the generator:
   bundled templates. Suppressing the new params file requires an equivalent
   custom definition of its types.
 
+## Collision-free names
+
+Identifiers are allocated per scope. A schema, operation, tag, field, parameter
+or enum value is never emitted under a name that the generated runtime, the
+language, or another name in the same specification already uses. The CLI
+prints a `note:` line for every name it emits under a different identifier.
+Wire names (JSON keys, query and header names, enum values) never change, and a
+specification without collisions keeps the public names it had.
+
+| Collision | Result |
+| --- | --- |
+| Model with a runtime or language name | `Model` suffix: `Client` → `ClientModel` (Go), `Field` → `FieldModel` (Python), `Record` → `RecordModel` (TypeScript) |
+| Two names with one identifier | The exact spelling keeps it; the other gets a number: `UserProfile2`, `user_id_2`, `GetThing2`, `get-thing-2` |
+| Operation, tag or field with a runtime name | `close_`, `constructor_`, `list_` (Python, TypeScript); `ScanOperation` (Go); `append-2` (Nushell) |
+| Operation named like another operation's helper | The operation keeps its name; the helper moves: `PageZeroCollect2` |
+
+Runtime names (`Client`, `NewClient`, `ApiClient`, `close`, `--base-url`) never
+change. Python parameters are not renamed for this: generated methods reach
+module-level names through private aliases, so `quote`, `models` or `str` are
+valid parameter names. TypeScript reads inputs as properties of the input
+object and refers to models as `models.X`, so `Response`, `Error`, `String` or
+`let` need no rename either.
+
+Names that generated before and change now:
+
+- Go: a schema named `Paginator` is always `PaginatorModel`, with or without
+  pagination. Operations named like a method `go vet` checks (`Scan`, `Seek`,
+  `Format`, `Peek`, `MarshalJSON`, ...) get an `Operation` suffix.
+- Python: a field named like a type its own class uses (`list`, `str`, `float`)
+  becomes `list_` with an alias, also where it happened to import. Fields named
+  like a `model_` member of pydantic's `BaseModel` get a trailing underscore.
+- Nushell: operations named like a command the generated code calls (`get`,
+  `append`, `each`, `http get`, ...) get a number. Flags are now always declared
+  under the name their variable has.
+- A pagination helper that collides with an operation is renamed instead of
+  failing generation.
+
+Custom templates keep rendering with the names they derive themselves. To get
+collision handling, use the allocated names:
+
+- Operation views expose `names`: `method`, `raw`, `paginator`, `collect`, plus
+  `execute` for Go, and `command` instead of `method` for Nushell.
+- Fields: `{{ field | go_field_name }}`, `{{ field | py_field_name }}`,
+  `{{ field | nu_field_var }}`. Python enum members:
+  `{% for member in model.values | enum_members %}`.
+- Python: `client.py.tera` defines the private aliases (`_quote`, `_str`,
+  `_handle_error`, ...) and `_arvalez_response_types` that the bundled
+  `client_method.py.tera` uses; a custom root template needs both. Paths use
+  `py_fstring(identifiers=true)`.
+- TypeScript: root templates use `import type * as models from "./models"` and
+  pass `models="models."` to `ts_operation`, `ts_type` and `ts_return_type`.
+  Views expose `param.accessor`, `operation.body_accessor` and
+  `operation.accessor_path`.
+- Nushell: `nu_operation(group_by_tag=group_by_tag)` exposes `p.flag` and the
+  local names `op.path_identifier`, `op.full_url_identifier`,
+  `op.query_parts_identifier` and `op.headers_identifier`.
+
 ## Versioning downstream SDKs
 
 Arvalez's workspace version is 2.0.0. Generated SDK package versions remain

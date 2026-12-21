@@ -227,12 +227,12 @@ fn renders_basic_python_package() {
     assert!(
         client
             .contents
-            .contains("url = f\"/widgets/{quote(str(widget_id), safe='')}\"")
+            .contains("url = f\"/widgets/{_quote(_str(widget_id), safe='')}\"")
     );
     assert!(
         client
             .contents
-            .contains("warnings.warn(\"Endpoint `get_widget` is deprecated.\", DeprecationWarning, stacklevel=2)")
+            .contains("_warnings.warn(\"Endpoint `get_widget` is deprecated.\", DeprecationWarning, stacklevel=2)")
     );
     assert!(
         client
@@ -255,7 +255,7 @@ fn renders_basic_python_package() {
     assert!(
         client
             .contents
-            .contains("request_kwargs = apply_request_options(request_kwargs, request_options, params=None, headers=None)")
+            .contains("request_kwargs = _apply_request_options(request_kwargs, request_options, params=None, headers=None)")
     );
     assert!(
         utils
@@ -270,7 +270,7 @@ fn renders_basic_python_package() {
     assert!(
         client
             .contents
-            .contains("handle_error(response, self._on_error, request_options)")
+            .contains("_handle_error(response, self._on_error, request_options)")
     );
     assert!(
         client
@@ -483,7 +483,7 @@ fn renders_multipart_file_requests() {
     assert!(
         client
             .contents
-            .contains("request_kwargs[\"files\"] = serialize_multipart_body(body)")
+            .contains("request_kwargs[\"files\"] = _serialize_multipart_body(body)")
     );
     assert!(client.contents.contains("def upload_file(self, body: models.UploadBody"));
     assert!(utils.contents.contains("def serialize_multipart_body(body: Any) -> dict[str, Any]:"));
@@ -909,4 +909,113 @@ fn stringifies_header_values_before_passing_them_to_httpx() {
             .contents
             .contains("merged_headers.update(stringify_headers(request_options[\"headers\"]))")
     );
+}
+
+fn colliding_ir() -> arvalez_ir::CoreIr {
+    let string = json!({"kind": "primitive", "name": "string"});
+    let named = |name: &str| json!({"kind": "named", "name": name});
+    let operation = |name: &str, tag: &str, params: &[(&str, &str)]| json!({
+        "id": format!("operation.{name}"), "name": name, "method": "post", "path": "/fields/{id}/close",
+        "params": params.iter().map(|(name, location)| json!({
+            "name": name, "location": location, "type_ref": string, "required": *location == "path",
+        })).collect::<Vec<_>>(),
+        "responses": [{"status": "200", "media_type": "application/json", "type_ref": {"kind": "array", "item": named("Field")}}],
+        "attributes": {"tags": [tag]},
+    });
+    serde_json::from_value(json!({
+        "models": [
+            {"id": "model.field", "name": "Field", "kind": "object", "fields": [
+                {"name": "list", "type_ref": {"kind": "array", "item": string}},
+                {"name": "userId", "type_ref": string, "optional": true},
+                {"name": "user_id", "type_ref": string, "optional": true},
+                {"name": "model_dump", "type_ref": string, "optional": true},
+                {"name": "1st", "type_ref": string, "optional": true},
+                {"name": "op", "type_ref": named("Comparator"), "optional": true},
+            ]},
+            {"id": "model.comparator", "name": "Comparator", "kind": "enum", "base": string, "values": ["<", ">", "asc", "ASC"]},
+            {"id": "model.none", "name": "None", "kind": "object", "fields": []},
+            {"id": "model.api_client", "name": "ApiClient", "kind": "object", "fields": []},
+        ],
+        "operations": [
+            operation("close", "close", &[("id", "path"), ("quote", "query"), ("models", "query"), ("list", "query"), ("url", "query")]),
+            operation("getThing", "things", &[("id", "path")]),
+            operation("get_thing", "things", &[("id", "path")]),
+        ],
+    })).unwrap()
+}
+
+#[test]
+fn specification_names_never_collide_with_the_runtime_or_each_other() {
+    let common = CommonConfig::default();
+    let (files, renames) = crate::generate_with_renames(&colliding_ir(), None, &common, &TargetConfig::default()).unwrap();
+    let file = |name: &str| &files.iter().find(|file| file.path.ends_with(name)).unwrap().contents;
+    let models = file("models.py");
+    for expected in [
+        // `Field`, `None` and `ApiClient` belong to pydantic, Python and the package.
+        "class FieldModel(BaseModel):",
+        "class NoneModel(BaseModel):",
+        "class ApiClientModel(BaseModel):",
+        // A field named like a type used in the class body gets another attribute name.
+        "    list_: list[str] = Field(alias=\"list\")",
+        // Two fields with one attribute name: the exact spelling keeps it.
+        "    user_id_2: str | None = Field(default=None, alias=\"userId\")",
+        "    user_id: str | None = None",
+        "    model_dump_: str | None = Field(default=None, alias=\"model_dump\")",
+        // A leading underscore would make the field a private attribute.
+        "    field_1_st: str | None = Field(default=None, alias=\"1st\")",
+        "    VALUE = \"<\"\n    VALUE_2 = \">\"\n    ASC = \"asc\"\n    ASC_2 = \"ASC\"",
+    ] {
+        assert!(models.contains(expected), "missing {expected:?} in:\n{models}");
+    }
+    let client = file("client.py");
+    for expected in [
+        // The client's own `close()` stays; the operation moves.
+        "    def close(self) -> None:",
+        // Parameters keep their names: the body reaches everything else through private aliases.
+        "    def close_(self, id: str, quote: str | None = None, models: str | None = None, list: str | None = None, url_: str | None = None, request_options: RequestOptions | None = None) -> list[models.FieldModel]:",
+        "    def _close_raw(self, id: str, quote: str | None = None,",
+        "        url = f\"/fields/{_quote(_str(id), safe='')}/close\"",
+        "            params[\"quote\"] = quote",
+        "            params[\"url\"] = url_",
+        "        return _parse_response(response, self._arvalez_response_types[\"operation.close\"],",
+        "        \"operation.close\": list[models.FieldModel],",
+        "    def get_thing(self, id: str,",
+        "    def get_thing_2(self, id: str,",
+        "    def _get_thing_2_raw(self, id: str,",
+    ] {
+        assert!(client.contains(expected), "missing {expected:?} in:\n{client}");
+    }
+    assert!(file("__init__.py").contains("    ApiClientModel,\n"));
+    let renamed: Vec<_> = renames.iter().map(|r| (r.kind.to_string(), r.subject.as_str(), r.identifier.as_str())).collect();
+    assert_eq!(renamed, [
+        ("model".to_owned(), "ApiClient", "ApiClientModel"),
+        ("model".to_owned(), "Field", "FieldModel"),
+        ("model".to_owned(), "None", "NoneModel"),
+        ("field".to_owned(), "Field.list", "list_"),
+        ("field".to_owned(), "Field.model_dump", "model_dump_"),
+        ("field".to_owned(), "Field.userId", "user_id_2"),
+        ("enum value".to_owned(), "Comparator.\">\"", "VALUE_2"),
+        ("enum value".to_owned(), "Comparator.\"ASC\"", "ASC_2"),
+        ("parameter".to_owned(), "close(url)", "url_"),
+        ("operation".to_owned(), "close", "close_"),
+        ("operation".to_owned(), "getThing", "get_thing_2"),
+    ]);
+
+    let grouped = TargetConfig { group_by_tag: true, ..Default::default() };
+    let files = generate(&colliding_ir(), None, &common, &grouped).unwrap();
+    let client = &files.iter().find(|file| file.path.ends_with("client.py")).unwrap().contents;
+    for expected in [
+        // The tag accessor is an attribute next to the client's own `close()`.
+        "        self.close_ = SyncCloseApi(self)",
+        "class SyncCloseApi(_BaseApiClient):",
+        "        self.things = SyncThingsApi(self)",
+    ] {
+        assert!(client.contains(expected), "missing {expected:?} in:\n{client}");
+    }
+}
+
+#[test]
+fn healthy_specifications_are_emitted_without_renames() {
+    let (_, renames) = crate::generate_with_renames(&sample_ir(), None, &CommonConfig::default(), &TargetConfig::default()).unwrap();
+    assert_eq!(renames, []);
 }

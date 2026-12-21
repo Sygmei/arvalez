@@ -3,10 +3,10 @@
 {%- set size_param = op.params | nth(n=pg.size_index) -%}
 {% for helper in ["paginator", "collect"] %}
 # {% if helper == "paginator" %}Stream pages as records containing an items list.{% else %}Collect all items, failing if any page fails.{% endif %}
-export def "{{ _cmd }}-{{ helper }}" [
+export def "{{ op.names[helper] }}" [
 {% for p in path_params %}    {{ p.identifier }}: {{ p.type_ref | nu_type }}
 {% endfor %}    --base-url: string = "{{ default_base_url }}"
-{% for p in flag_params %}{% if p.identifier != position_param.identifier %}    --{{ p.name | nu_cmd }}: {{ p.type_ref | nu_flag_type }}
+{% for p in flag_params %}{% if p.identifier != position_param.identifier %}    --{{ p.flag }}: {{ p.type_ref | nu_flag_type }}
 {% endif %}{% endfor %}{% if op.request_body %}    --body: any
 {% endif %}]: nothing -> list<any> {
     let {{ op.pagination_spec_identifier }} = ({{ pg | json_encode | json_encode }} | from json)

@@ -7,8 +7,8 @@ class {{ class_name }}(float, Enum):
 {%- else %}
 class {{ class_name }}(str, Enum):
 {%- endif %}
-{%- for val in model.values %}
-    {{ val | screaming_snake_case }} = {{ val | json_encode }}
+{%- for member in model.values | enum_members %}
+    {{ member.name }} = {{ member.value | json_encode }}
 {%- endfor %}
 
 {%- elif model.attributes.alias_type_ref %}
@@ -19,7 +19,7 @@ class {{ class_name }}(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 {%- if model.fields %}
 {%- for field in model.fields %}
-{%- set py_name = field.name | snake_case | suffix_with_underscore_if_keyword %}
+{%- set py_name = field | py_field_name %}
     {{ py_name }}: {{ field.type_ref | py_type }}{% if field.nullable %} | None{% endif %}{{ field | py_field_assignment(py_name=py_name) }}
 
 {%- endfor %}

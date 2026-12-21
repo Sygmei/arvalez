@@ -1,9 +1,9 @@
 {%- set input_types = ir | ts_input_types -%}
-import type { {{ ir | ts_client_imports }} } from "./models";
+import type * as models from "./models";
 {%- for operation in operations %}
-{%- set operation = operation | ts_operation(types=input_types) %}
+{%- set operation = operation | ts_operation(types=input_types, models="models.") %}
 
-/** Inputs for {{ operation.name | ts_id }}. */
+/** Inputs for {{ operation.names.method }}. */
 export interface {{ operation.params_type }} {
 {%- for field in operation.input_fields %}
 {%- if field.attributes.description %}

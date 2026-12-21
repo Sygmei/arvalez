@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tera::Tera;
 
+mod names;
+pub use names::{Names, names};
+
 // ── Config ─────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,7 +56,7 @@ pub fn register_filters(tera: &mut Tera) {
         arvalez_target_core::validate_pagination_helper_names(v, sanitize_identifier, &["Paginator", "Collect"], &[]).map(Value::Bool)
     });
     tera.register_filter("ts_input_types", |v: &Value, _: &HashMap<String, Value>| {
-        Ok(arvalez_target_core::operation_input_type_names(v, sanitize_type_name, &["ApiClient", "ApiClientOptions", "RequestOptions", "ErrorHandler", "JsonValue"]))
+        Ok(arvalez_target_core::operation_input_type_names(v, sanitize_type_name, names::RESERVED_INPUT_TYPES))
     });
     tera.register_filter("ts_operation", |v: &Value, args: &HashMap<String, Value>| {
         let mut operation = operation_with_locals(v, &[
@@ -70,12 +73,28 @@ pub fn register_filters(tera: &mut Tera) {
         ], sanitize_identifier);
         let names = args.get("types").ok_or_else(|| tera::Error::msg("ts_operation requires types=ir | ts_input_types"))?;
         operation["params_type"] = names[v["id"].as_str().unwrap_or("")].clone();
+        operation["names"] = operation_names(v);
+        // Inputs are read as properties of the input object. They never become
+        // locals, so no parameter name can shadow anything a method uses.
+        let models = models_prefix(args);
+        let inputs = operation["params_identifier"].as_str().unwrap_or("params").to_owned();
+        let accessor = |identifier: &Value| format!("{inputs}.{}", identifier.as_str().unwrap_or(""));
+        if let Some(params) = operation["params"].as_array_mut() {
+            for param in params {
+                param["accessor"] = Value::String(accessor(&param["identifier"]));
+            }
+        }
+        operation["body_accessor"] = Value::String(accessor(&operation["body_identifier"]));
+        operation["accessor_path"] = Value::String(
+            operation["path"].as_str().unwrap_or("").replace('{', &format!("{{{inputs}.")),
+        );
         let mut fields = op_params(&operation).to_vec();
-        for field in &mut fields { field["type"] = Value::String(param_type(field)); }
+        for field in &mut fields { field["type"] = Value::String(type_ref_to_ts_in(&field["type_ref"], models)); }
         if let Some(body) = operation.get("request_body").filter(|body| !body.is_null()) {
             fields.push(json!({
-                "identifier": operation["body_identifier"], "required": body["required"],
-                "type": body.get("type_ref").map(type_ref_to_ts).unwrap_or_else(|| "unknown".into()),
+                "identifier": operation["body_identifier"], "accessor": operation["body_accessor"],
+                "required": body["required"],
+                "type": body.get("type_ref").map(|ty| type_ref_to_ts_in(ty, models)).unwrap_or_else(|| "unknown".into()),
                 "attributes": body["attributes"],
             }));
         }
@@ -84,8 +103,9 @@ pub fn register_filters(tera: &mut Tera) {
         Ok(operation)
     });
     // {{ type_ref | ts_type }} — TypeRef JSON → TypeScript type annotation
-    tera.register_filter("ts_type", |v: &Value, _: &HashMap<String, Value>| {
-        Ok(Value::String(type_ref_to_ts(v)))
+    // {{ type_ref | ts_type(models="models.") }} — the same outside `models.ts`
+    tera.register_filter("ts_type", |v: &Value, args: &HashMap<String, Value>| {
+        Ok(Value::String(type_ref_to_ts_in(v, models_prefix(args))))
     });
     // {{ "someIdentifier" | ts_id }} — string → camelCase TS identifier
     tera.register_filter("ts_id", |v: &Value, _: &HashMap<String, Value>| {
@@ -165,7 +185,7 @@ pub fn register_filters(tera: &mut Tera) {
     });
     // {{ operations | ts_tag_groups }} — operations → [{property_name, bindings}]
     tera.register_filter("ts_tag_groups", |v: &Value, _: &HashMap<String, Value>| {
-        let mut groups: std::collections::BTreeMap<String, Vec<Value>> = std::collections::BTreeMap::new();
+        let mut groups: std::collections::BTreeMap<String, (String, Vec<Value>)> = std::collections::BTreeMap::new();
         if let Some(ops) = v.as_array() {
             for op in ops {
                 let primary_tag = op
@@ -178,11 +198,19 @@ pub fn register_filters(tera: &mut Tera) {
                     .filter(|t| !t.is_empty())
                     .map(ToOwned::to_owned);
                 if let Some(tag) = primary_tag {
-                    let method_name = sanitize_identifier(op.get("name").and_then(Value::as_str).unwrap_or(""));
-                    let raw_method_name = format!("_{method_name}Raw");
-                    groups.entry(tag).or_default().push(json!({
-                        "method_name": method_name,
-                        "raw_method_name": raw_method_name,
+                    let names = operation_names(op);
+                    let (_, bindings) = groups.entry(tag.clone()).or_insert_with(|| {
+                        let property = op["attributes"][arvalez_target_core::GROUP]["property_name"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| tag_property_name(&tag));
+                        (property, Vec::new())
+                    });
+                    bindings.push(json!({
+                        "method_name": names["method"],
+                        "raw_method_name": names["raw"],
+                        "paginator_name": names["paginator"],
+                        "collect_name": names["collect"],
                         "paginated": !op["attributes"][arvalez_target_core::PAGINATION].is_null(),
                     }));
                 }
@@ -190,8 +218,8 @@ pub fn register_filters(tera: &mut Tera) {
         }
         let result: Vec<Value> = groups
             .into_iter()
-            .map(|(tag, bindings)| {
-                json!({ "property_name": tag_property_name(&tag), "bindings": bindings })
+            .map(|(_, (property_name, bindings))| {
+                json!({ "property_name": property_name, "bindings": bindings })
             })
             .collect();
         Ok(Value::Array(result))
@@ -205,8 +233,8 @@ pub fn register_filters(tera: &mut Tera) {
         Ok(Value::String(build_fwd_args(v)))
     });
     // {{ operation | ts_return_type }} — operation → TypeScript return type
-    tera.register_filter("ts_return_type", |v: &Value, _: &HashMap<String, Value>| {
-        Ok(Value::String(build_return_type(v)))
+    tera.register_filter("ts_return_type", |v: &Value, args: &HashMap<String, Value>| {
+        Ok(Value::String(build_return_type(v, models_prefix(args))))
     });
     // {{ operation.request_body.media_type | ts_body_kind }} → "json"|"form"|"binary"
     tera.register_filter("ts_body_kind", |v: &Value, _: &HashMap<String, Value>| {
@@ -248,8 +276,8 @@ pub fn register_filters(tera: &mut Tera) {
                         let name = p
                             .get("identifier")
                             .and_then(Value::as_str)
-                            .or_else(|| p.get("name").and_then(Value::as_str))
-                            .map(sanitize_identifier)
+                            .map(str::to_owned)
+                            .or_else(|| p.get("name").and_then(Value::as_str).map(sanitize_identifier))
                             .unwrap_or_default();
                         Some(json!({ "name": name, "description": desc.replace("*/", "*\\/") }))
                     })
@@ -262,7 +290,27 @@ pub fn register_filters(tera: &mut Tera) {
 
 // ── TypeRef → TypeScript type ──────────────────────────────────────────────────
 
-fn type_ref_to_ts(v: &Value) -> String {
+/// The `models` argument of a filter: the prefix under which the calling
+/// template sees the types of `models.ts` (empty inside `models.ts` itself).
+fn models_prefix(args: &HashMap<String, Value>) -> &str {
+    args.get("models").and_then(Value::as_str).unwrap_or("")
+}
+
+/// The method names of an operation view: the allocated ones, or the names
+/// derived from the operation alone when the IR was not prepared for TypeScript.
+fn operation_names(op: &Value) -> Value {
+    let stored = |key: &str| arvalez_target_core::operation_name(op, key).map(str::to_owned);
+    let method =
+        stored("method").unwrap_or_else(|| sanitize_identifier(op["name"].as_str().unwrap_or("")));
+    json!({
+        "raw": stored("raw").unwrap_or_else(|| format!("_{method}Raw")),
+        "paginator": stored("paginator").unwrap_or_else(|| format!("{method}Paginator")),
+        "collect": stored("collect").unwrap_or_else(|| format!("{method}Collect")),
+        "method": method,
+    })
+}
+
+fn type_ref_to_ts_in(v: &Value, models: &str) -> String {
     match v.get("kind").and_then(Value::as_str) {
         Some("primitive") => match v["name"].as_str().unwrap_or("unknown") {
             "string" => "string",
@@ -271,15 +319,15 @@ fn type_ref_to_ts(v: &Value) -> String {
             "binary" => "Blob",
             "null" => "null",
             "never" => "never",
-            "any" | "object" => "JsonValue",
+            "any" | "object" => return format!("{models}JsonValue"),
             _ => "unknown",
         }
         .into(),
-        Some("named") => sanitize_type_name(v["name"].as_str().unwrap_or("")),
+        Some("named") => format!("{models}{}", sanitize_type_name(v["name"].as_str().unwrap_or(""))),
         Some("enum") => v["name"]
             .as_str()
             .filter(|name| !name.is_empty())
-            .map(sanitize_type_name)
+            .map(|name| format!("{models}{}", sanitize_type_name(name)))
             .unwrap_or_else(|| {
                 v["values"]
                     .as_array()
@@ -292,7 +340,7 @@ fn type_ref_to_ts(v: &Value) -> String {
                     })
                     .unwrap_or_else(|| "unknown".into())
             }),
-        Some("array") => format!("{}[]", type_ref_to_ts(&v["item"])),
+        Some("array") => format!("{}[]", type_ref_to_ts_in(&v["item"], models)),
         Some("tuple") => {
             let items = v
                 .get("items")
@@ -300,7 +348,7 @@ fn type_ref_to_ts(v: &Value) -> String {
                 .map(|items| {
                     items
                         .iter()
-                        .map(type_ref_to_ts)
+                        .map(|ty| type_ref_to_ts_in(ty, models))
                         .collect::<Vec<_>>()
                         .join(", ")
                 })
@@ -311,11 +359,11 @@ fn type_ref_to_ts(v: &Value) -> String {
                 .and_then(Value::as_str)
             {
                 Some("typed") if items.is_empty() => {
-                    format!("...{}[]", ts_rest_item_type(&v["rest"]["item"]))
+                    format!("...{}[]", ts_rest_item_type(&v["rest"]["item"], models))
                 }
                 Some("typed") => format!(
                     ", ...{}[]",
-                    ts_rest_item_type(&v["rest"]["item"])
+                    ts_rest_item_type(&v["rest"]["item"], models)
                 ),
                 Some("any") if items.is_empty() => "...unknown[]".into(),
                 Some("any") => ", ...unknown[]".into(),
@@ -323,17 +371,17 @@ fn type_ref_to_ts(v: &Value) -> String {
             };
             format!("[{items}{rest}]")
         }
-        Some("map") => format!("Record<string, {}>", type_ref_to_ts(&v["value"])),
+        Some("map") => format!("Record<string, {}>", type_ref_to_ts_in(&v["value"], models)),
         Some("union") => v["variants"]
             .as_array()
-            .map(|vs| vs.iter().map(type_ref_to_ts).collect::<Vec<_>>().join(" | "))
+            .map(|vs| vs.iter().map(|ty| type_ref_to_ts_in(ty, models)).collect::<Vec<_>>().join(" | "))
             .unwrap_or_else(|| "unknown".into()),
         _ => "unknown".into(),
     }
 }
 
-fn ts_rest_item_type(v: &Value) -> String {
-    let rendered = type_ref_to_ts(v);
+fn ts_rest_item_type(v: &Value, models: &str) -> String {
+    let rendered = type_ref_to_ts_in(v, models);
     if v.get("kind").and_then(Value::as_str) == Some("union") {
         format!("({rendered})")
     } else {
@@ -554,10 +602,6 @@ fn op_params(op: &Value) -> &[Value] {
     op.get("params").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])
 }
 
-fn param_type(param: &Value) -> String {
-    param.get("type_ref").map(|tr| type_ref_to_ts(tr)).unwrap_or_else(|| "unknown".into())
-}
-
 fn build_args_sig(op: &Value) -> String {
     let params = op["params_identifier"].as_str().unwrap_or("params");
     let options = op["request_options_identifier"].as_str().unwrap_or("requestOptions");
@@ -571,7 +615,7 @@ fn build_fwd_args(op: &Value) -> String {
         op["request_options_identifier"].as_str().unwrap_or("requestOptions"))
 }
 
-fn build_return_type(op: &Value) -> String {
+fn build_return_type(op: &Value, models: &str) -> String {
     op.get("responses")
         .and_then(Value::as_array)
         .and_then(|rs| {
@@ -579,7 +623,7 @@ fn build_return_type(op: &Value) -> String {
                 .find(|r| r.get("status").and_then(Value::as_str).is_some_and(|s| s.starts_with('2')))
         })
         .and_then(|r| r.get("type_ref"))
-        .map(|tr| type_ref_to_ts(tr))
+        .map(|tr| type_ref_to_ts_in(tr, models))
         .unwrap_or_else(|| "void".into())
 }
 
@@ -591,6 +635,7 @@ arvalez_target_core::declare_target! {
     filters:   register_filters,
     model_target: arvalez_target_core::ModelTarget::TypeScript,
     model_identifier: sanitize_type_name,
+    names: names,
 }
 
 #[cfg(test)]
