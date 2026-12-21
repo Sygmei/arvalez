@@ -132,6 +132,14 @@ pub(crate) fn print_openapi_warnings(warnings: &[OpenApiDiagnostic]) {
     }
 }
 
+/// Lists the specification names a target emits under another identifier
+/// because their usual one is taken.
+pub(crate) fn print_renames(target: &str, renames: &[arvalez_target_core::Rename]) {
+    for rename in renames {
+        eprintln!("note: {target}: {rename}");
+    }
+}
+
 pub(crate) fn format_duration(duration: Duration) -> String {
     if duration.as_secs() >= 1 {
         format!("{:.3}s", duration.as_secs_f64())

@@ -2,8 +2,8 @@
 {%- for binding in tag_group.bindings %}
     {{ binding.method_name }}: this.{{ binding.method_name }}.bind(this),
 {% if binding.paginated %}
-    {{ binding.method_name }}Paginator: this.{{ binding.method_name }}Paginator.bind(this),
-    {{ binding.method_name }}Collect: this.{{ binding.method_name }}Collect.bind(this),
+    {{ binding.paginator_name }}: this.{{ binding.paginator_name }}.bind(this),
+    {{ binding.collect_name }}: this.{{ binding.collect_name }}.bind(this),
 {% endif %}
     {{ binding.raw_method_name }}: this.{{ binding.raw_method_name }}.bind(this),
 {%- endfor %}

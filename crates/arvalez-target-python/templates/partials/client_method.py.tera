@@ -1,6 +1,6 @@
 {%- set op = op | py_operation -%}
-{%- set py_name = op.name | py_id -%}
-{%- set raw_name = "_" ~ py_name ~ "_raw" -%}
+{%- set py_name = op.names.method -%}
+{%- set raw_name = op.names.raw -%}
 {%- set required_params = op.params | filter(attribute="required", value=true) -%}
 {%- set optional_params = op.params | filter(attribute="required", value=false) -%}
 {%- set path_params = op.params | filter(attribute="location", value="path") -%}
@@ -20,11 +20,11 @@
         """
 {%- if op.attributes.deprecated %}
         if not _suppress_deprecation_warning:
-            warnings.warn({{ deprecated_message | json_encode }}, DeprecationWarning, stacklevel=2)
+            _warnings.warn({{ deprecated_message | json_encode }}, DeprecationWarning, stacklevel=2)
 {%- endif %}
-        url = f"{{ op.path | py_fstring }}"
+        url = f"{{ op.path | py_fstring(identifiers=true) }}"
 {%- for p in path_params %}{% if p.attributes.content_encoding %}
-        validate_string_encoding({{ p.identifier | default(value=p.name) }}, "{{ p.attributes.content_encoding }}", "path parameter `{{ p.name }}`", default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
+        _validate_string_encoding({{ p.identifier | default(value=p.name) }}, "{{ p.attributes.content_encoding }}", "path parameter `{{ p.name }}`", default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
 {%- endif %}{% endfor %}
 {% if query_params %}
         params: dict[str, Any] = {}
@@ -32,15 +32,15 @@
 {%- if p.type_ref.kind == "array" %}
 {%- set encoding = p | array_encoding %}
         if {{ p.identifier | default(value=p.name) }}:
-            params["{{ p.name }}"] = {% if encoding.explode %}[{% else %}{{ encoding.delimiter }}.join({% endif %}str(item).lower() if isinstance(item, bool) else str(item) for item in {{ p.identifier | default(value=p.name) }}{% if encoding.explode %}]{% else %}){% endif %}
+            params["{{ p.name }}"] = {% if encoding.explode %}[{% else %}{{ encoding.delimiter }}.join({% endif %}_str(item).lower() if _isinstance(item, _bool) else _str(item) for item in {{ p.identifier | default(value=p.name) }}{% if encoding.explode %}]{% else %}){% endif %}
 {%- elif p.required %}{% if p.attributes.content_encoding %}
-        validate_string_encoding({{ p.identifier | default(value=p.name) }}, "{{ p.attributes.content_encoding }}", "query parameter `{{ p.name }}`", default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
+        _validate_string_encoding({{ p.identifier | default(value=p.name) }}, "{{ p.attributes.content_encoding }}", "query parameter `{{ p.name }}`", default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
 {%- endif %}
         params["{{ p.name }}"] = {{ p.identifier | default(value=p.name) }}
 {%- else %}
         if {{ p.identifier | default(value=p.name) }} is not None:
 {%- if p.attributes.content_encoding %}
-            validate_string_encoding({{ p.identifier | default(value=p.name) }}, "{{ p.attributes.content_encoding }}", "query parameter `{{ p.name }}`", default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
+            _validate_string_encoding({{ p.identifier | default(value=p.name) }}, "{{ p.attributes.content_encoding }}", "query parameter `{{ p.name }}`", default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
 {%- endif %}
             params["{{ p.name }}"] = {{ p.identifier | default(value=p.name) }}
 {%- endif %}
@@ -52,15 +52,15 @@
 {%- if p.type_ref.kind == "array" %}
 {%- set encoding = p | array_encoding %}
         if {{ p.identifier | default(value=p.name) }}:
-            headers["{{ p.name }}"] = {% if encoding.explode %}[{% else %}{{ encoding.delimiter }}.join({% endif %}str(item).lower() if isinstance(item, bool) else str(item) for item in {{ p.identifier | default(value=p.name) }}{% if encoding.explode %}]{% else %}){% endif %}
+            headers["{{ p.name }}"] = {% if encoding.explode %}[{% else %}{{ encoding.delimiter }}.join({% endif %}_str(item).lower() if _isinstance(item, _bool) else _str(item) for item in {{ p.identifier | default(value=p.name) }}{% if encoding.explode %}]{% else %}){% endif %}
 {%- elif p.required %}{% if p.attributes.content_encoding %}
-        validate_string_encoding({{ p.identifier | default(value=p.name) }}, "{{ p.attributes.content_encoding }}", "header `{{ p.name }}`", default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
+        _validate_string_encoding({{ p.identifier | default(value=p.name) }}, "{{ p.attributes.content_encoding }}", "header `{{ p.name }}`", default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
 {%- endif %}
         headers["{{ p.name }}"] = {{ p.identifier | default(value=p.name) }}
 {%- else %}
         if {{ p.identifier | default(value=p.name) }} is not None:
 {%- if p.attributes.content_encoding %}
-            validate_string_encoding({{ p.identifier | default(value=p.name) }}, "{{ p.attributes.content_encoding }}", "header `{{ p.name }}`", default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
+            _validate_string_encoding({{ p.identifier | default(value=p.name) }}, "{{ p.attributes.content_encoding }}", "header `{{ p.name }}`", default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
 {%- endif %}
             headers["{{ p.name }}"] = {{ p.identifier | default(value=p.name) }}
 {%- endif %}
@@ -69,18 +69,18 @@
         request_kwargs: dict[str, Any] = {}
 {%- if op.request_body %}
 {%- if op.request_body.required %}{% if op.request_body.attributes.content_encoding %}
-        validate_string_encoding(body, "{{ op.request_body.attributes.content_encoding }}", "request body", default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
+        _validate_string_encoding(body, "{{ op.request_body.attributes.content_encoding }}", "request body", default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
 {%- endif %}
-        {% if op.request_body.media_type == "multipart/form-data" %}request_kwargs["files"] = serialize_multipart_body(body){% else %}request_kwargs["{% if op.request_body.media_type == "application/json" %}json{% else %}data{% endif %}"] = serialize_body(body, json_mode={% if op.request_body.media_type == "application/json" %}True{% else %}False{% endif %}){% endif %}
+        {% if op.request_body.media_type == "multipart/form-data" %}request_kwargs["files"] = _serialize_multipart_body(body){% else %}request_kwargs["{% if op.request_body.media_type == "application/json" %}json{% else %}data{% endif %}"] = _serialize_body(body, json_mode={% if op.request_body.media_type == "application/json" %}True{% else %}False{% endif %}){% endif %}
 {%- else %}
         if body is not None:
 {%- if op.request_body.attributes.content_encoding %}
-            validate_string_encoding(body, "{{ op.request_body.attributes.content_encoding }}", "request body", default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
+            _validate_string_encoding(body, "{{ op.request_body.attributes.content_encoding }}", "request body", default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
 {%- endif %}
-            {% if op.request_body.media_type == "multipart/form-data" %}request_kwargs["files"] = serialize_multipart_body(body){% else %}request_kwargs["{% if op.request_body.media_type == "application/json" %}json{% else %}data{% endif %}"] = serialize_body(body, json_mode={% if op.request_body.media_type == "application/json" %}True{% else %}False{% endif %}){% endif %}
+            {% if op.request_body.media_type == "multipart/form-data" %}request_kwargs["files"] = _serialize_multipart_body(body){% else %}request_kwargs["{% if op.request_body.media_type == "application/json" %}json{% else %}data{% endif %}"] = _serialize_body(body, json_mode={% if op.request_body.media_type == "application/json" %}True{% else %}False{% endif %}){% endif %}
 {%- endif %}
 {%- endif %}
-        request_kwargs = apply_request_options(request_kwargs, request_options, params={% if query_params %}params{% else %}None{% endif %}, headers={% if header_params %}headers{% else %}None{% endif %})
+        request_kwargs = _apply_request_options(request_kwargs, request_options, params={% if query_params %}params{% else %}None{% endif %}, headers={% if header_params %}headers{% else %}None{% endif %})
         {% if is_async %}response = await self._client.request("{{ op.method | upper }}", url, **request_kwargs){% else %}response = self._client.request("{{ op.method | upper }}", url, **request_kwargs){% endif %}
         return response
 
@@ -101,14 +101,14 @@
         """
 {%- endif %}
 {%- if op.attributes.deprecated %}
-        warnings.warn({{ deprecated_message | json_encode }}, DeprecationWarning, stacklevel=2)
+        _warnings.warn({{ deprecated_message | json_encode }}, DeprecationWarning, stacklevel=2)
 {%- endif %}
         {% if is_async %}response = await self.{{ raw_name }}({% for p in required_params %}{{ p.identifier | default(value=p.name) }}={{ p.identifier | default(value=p.name) }}, {% endfor %}{% if op.request_body and op.request_body.required %}body=body, {% endif %}{% for p in optional_params %}{{ p.identifier | default(value=p.name) }}={{ p.identifier | default(value=p.name) }}, {% endfor %}{% if op.request_body and not op.request_body.required %}body=body, {% endif %}request_options=request_options{% if op.attributes.deprecated %}, _suppress_deprecation_warning=True{% endif %}){% else %}response = self.{{ raw_name }}({% for p in required_params %}{{ p.identifier | default(value=p.name) }}={{ p.identifier | default(value=p.name) }}, {% endfor %}{% if op.request_body and op.request_body.required %}body=body, {% endif %}{% for p in optional_params %}{{ p.identifier | default(value=p.name) }}={{ p.identifier | default(value=p.name) }}, {% endfor %}{% if op.request_body and not op.request_body.required %}body=body, {% endif %}request_options=request_options{% if op.attributes.deprecated %}, _suppress_deprecation_warning=True{% endif %}){% endif %}
-        handle_error(response, self._on_error, request_options)
+        _handle_error(response, self._on_error, request_options)
 {%- if ret.has_result %}
-        return parse_response(response, {{ ret.parse_expression }}, response_encoding={% if ret.content_encoding %}"{{ ret.content_encoding }}"{% else %}None{% endif %}, default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
+        return _parse_response(response, self._arvalez_response_types[{{ op.id | json_encode }}], response_encoding={% if ret.content_encoding %}"{{ ret.content_encoding }}"{% else %}None{% endif %}, default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
 {%- else %}
-        return parse_response(response, response_encoding={% if ret.content_encoding %}"{{ ret.content_encoding }}"{% else %}None{% endif %}, default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
+        return _parse_response(response, response_encoding={% if ret.content_encoding %}"{{ ret.content_encoding }}"{% else %}None{% endif %}, default_validate_content_encodings=self._validate_content_encodings, request_options=request_options)
 {%- endif %}
 
 {% if op.attributes.arvalez_pagination %}

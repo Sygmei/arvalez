@@ -10,13 +10,15 @@ use std::{io::Write, path::PathBuf};
 use anyhow::{Result, bail};
 use arvalez_openapi::{OpenApiLoadResult, load_openapi_to_ir_with_options};
 use arvalez_target_core::CommonConfig;
-use arvalez_target_go::{generate_go_package, write_go_package};
-use arvalez_target_nushell::{
-    generate as generate_nushell_package, write_package as write_nushell_package,
+use arvalez_target_go::{
+    generate_go_package_with_renames as generate_go_package, write_go_package,
 };
-use arvalez_target_python::{generate, write_package as write_python_package};
+use arvalez_target_nushell::{
+    generate_with_renames as generate_nushell_package, write_package as write_nushell_package,
+};
+use arvalez_target_python::{generate_with_renames as generate, write_package as write_python_package};
 use arvalez_target_pythonmini::{
-    TargetConfig, generate as generate_pythonmini_package,
+    TargetConfig, generate_with_renames as generate_pythonmini_package,
     write_package as write_pythonmini_package,
 };
 use arvalez_target_pythonmini::{
@@ -24,7 +26,7 @@ use arvalez_target_pythonmini::{
 };
 use arvalez_target_typescript::{
     dump_erasers as dump_typescript_erasers, dump_templates as dump_typescript_templates,
-    generate as generate_typescript, write_package as write_typescript_package,
+    generate_with_renames as generate_typescript, write_package as write_typescript_package,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use config::{
@@ -34,7 +36,7 @@ use config::{
 };
 use corpus::{CorpusTestOptions, run_apis_guru_corpus_test, run_corpus_spec_inline};
 use generate::{
-    TimingCollector, load_input_ir, load_ir, openapi_options, print_openapi_warnings,
+    TimingCollector, load_input_ir, load_ir, openapi_options, print_openapi_warnings, print_renames,
     run_with_large_stack,
 };
 
@@ -428,9 +430,10 @@ fn main() -> Result<()> {
                     false,
                     output_version.clone(),
                 );
-                let files = timing_collector.measure_result("go_generate", || {
+                let (files, renames) = timing_collector.measure_result("go_generate", || {
                     generate_go_package(&ir, go_config.2.as_deref(), &go_config.0, &go_config.1)
                 })?;
+                print_renames("go", &renames);
                 let output = config_file
                     .target
                     .go
@@ -453,9 +456,10 @@ fn main() -> Result<()> {
                     false,
                     output_version.clone(),
                 );
-                let files = timing_collector.measure_result("python_generate", || {
+                let (files, renames) = timing_collector.measure_result("python_generate", || {
                     generate(&ir, python_tpl.as_deref(), &python_common, &python_target)
                 })?;
+                print_renames("python", &renames);
                 let output = config_file
                     .target
                     .python
@@ -476,9 +480,10 @@ fn main() -> Result<()> {
                     false,
                     output_version.clone(),
                 );
-                let files = timing_collector.measure_result("typescript_generate", || {
+                let (files, renames) = timing_collector.measure_result("typescript_generate", || {
                     generate_typescript(&ir, ts_template_dir.as_deref(), &ts_common, &ts_config)
                 })?;
+                print_renames("typescript", &renames);
                 let output = config_file
                     .target
                     .typescript
@@ -501,9 +506,10 @@ fn main() -> Result<()> {
                     false,
                     output_version.clone(),
                 );
-                let files = timing_collector.measure_result("nushell_generate", || {
+                let (files, renames) = timing_collector.measure_result("nushell_generate", || {
                     generate_nushell_package(&ir, template_dir.as_deref(), &common, &nushell_config)
                 })?;
+                print_renames("nushell", &renames);
                 let output = config_file
                     .target
                     .nushell
@@ -617,9 +623,10 @@ fn main() -> Result<()> {
                 group_by_tag,
                 output_version,
             );
-            let files = timing_collector.measure_result("go_generate", || {
+            let (files, renames) = timing_collector.measure_result("go_generate", || {
                 generate_go_package(&ir, go_config.2.as_deref(), &go_config.0, &go_config.1)
             })?;
+            print_renames("go", &renames);
             timing_collector.measure_result("go_write", || write_go_package(&output, &files))?;
             eprintln!("generated {} files into {}", files.len(), output.display());
             timing_collector.print();
@@ -657,9 +664,10 @@ fn main() -> Result<()> {
                 keyword_only,
                 output_version,
             );
-            let files = timing_collector.measure_result("python_generate", || {
+            let (files, renames) = timing_collector.measure_result("python_generate", || {
                 generate(&ir, python_tpl.as_deref(), &python_common, &python_target)
             })?;
+            print_renames("python", &renames);
             timing_collector
                 .measure_result("python_write", || write_python_package(&output, &files))?;
             eprintln!("generated {} files into {}", files.len(), output.display());
@@ -696,9 +704,10 @@ fn main() -> Result<()> {
                 group_by_tag,
                 output_version,
             );
-            let files = timing_collector.measure_result("typescript_generate", || {
+            let (files, renames) = timing_collector.measure_result("typescript_generate", || {
                 generate_typescript(&ir, ts_template_dir.as_deref(), &ts_common, &ts_config)
             })?;
+            print_renames("typescript", &renames);
             timing_collector.measure_result("typescript_write", || {
                 write_typescript_package(&output, &files)
             })?;
@@ -738,9 +747,10 @@ fn main() -> Result<()> {
                 group_by_tag,
                 output_version,
             );
-            let files = timing_collector.measure_result("nushell_generate", || {
+            let (files, renames) = timing_collector.measure_result("nushell_generate", || {
                 generate_nushell_package(&ir, tpl_dir.as_deref(), &common, &nushell_config)
             })?;
+            print_renames("nushell", &renames);
             timing_collector
                 .measure_result("nushell_write", || write_nushell_package(&output, &files))?;
             eprintln!("generated {} files into {}", files.len(), output.display());
@@ -785,9 +795,10 @@ fn main() -> Result<()> {
                     .resolve_skip_deprecated_operations(&config_file.common.output),
             };
             let config = TargetConfig {};
-            let files = timing_collector.measure_result("pythonmini_generate", || {
+            let (files, renames) = timing_collector.measure_result("pythonmini_generate", || {
                 generate_pythonmini_package(&ir, template_dir.as_deref(), &common, &config)
             })?;
+            print_renames("python-mini", &renames);
             timing_collector.measure_result("pythonmini_write", || {
                 write_pythonmini_package(&output, &files)
             })?;

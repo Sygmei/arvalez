@@ -191,7 +191,7 @@ fn renders_basic_typescript_package() {
             .contents
             .contains("const query = mergeQuery(baseQuery, requestOptions);")
     );
-    assert!(files.iter().find(|f| f.path.ends_with("params.ts")).unwrap().contents.contains("body?: Widget"));
+    assert!(files.iter().find(|f| f.path.ends_with("params.ts")).unwrap().contents.contains("body?: models.Widget"));
     assert!(
         client
             .contents
@@ -222,7 +222,9 @@ fn avoids_collisions_between_parameters_and_generated_locals() {
         .expect("client.ts");
 
     assert!(files.iter().find(|f| f.path.ends_with("params.ts")).unwrap().contents.contains("query?: boolean"));
-    assert!(client.contents.contains("baseQuery.set(\"query\", String(query));"));
+    // Inputs are read from the input object and never become locals.
+    assert!(client.contents.contains("baseQuery.set(\"query\", String(params.query));"));
+    assert!(!client.contents.contains("const query = params.query;"));
     assert!(client.contents.contains("const query_ = mergeQuery(baseQuery, requestOptions);"));
 }
 
@@ -389,4 +391,107 @@ fn supports_selective_template_overrides() {
             .contents
             .contains("readonly widgets = { overridden: true };")
     );
+}
+
+fn colliding_ir() -> CoreIr {
+    let string = json!({"kind": "primitive", "name": "string"});
+    let model = |name: &str| json!({
+        "id": format!("model.{name}"), "name": name, "kind": "object",
+        "fields": [{"name": "labels", "type_ref": {"kind": "map", "value": string}, "optional": true}],
+    });
+    let operation = |name: &str, tag: &str, params: &[&str]| json!({
+        "id": format!("operation.{name}"), "name": name, "method": "post", "path": "/things/{id}",
+        "params": std::iter::once(json!({"name": "id", "location": "path", "type_ref": string, "required": true}))
+            .chain(params.iter().map(|name| json!({"name": name, "location": "query", "type_ref": string})))
+            .collect::<Vec<_>>(),
+        "request_body": {"required": true, "media_type": "application/json", "type_ref": {"kind": "named", "name": "Record"}},
+        "responses": [{"status": "200", "media_type": "application/json", "type_ref": {"kind": "named", "name": "Response"}}],
+        "attributes": {"tags": [tag]},
+    });
+    serde_json::from_value(json!({
+        "models": [model("Response"), model("Error"), model("Record"), model("ApiClient"), model("user_profile"), model("UserProfile")],
+        "operations": [
+            operation("constructor", "things", &["String", "let", "arguments", "JSON"]),
+            operation("baseUrl", "things", &[]),
+            operation("things", "things", &[]),
+            operation("URLSearch", "other", &[]),
+        ],
+    })).unwrap()
+}
+
+#[test]
+fn specification_names_never_collide_with_the_runtime_or_each_other() {
+    let config = TargetConfig { group_by_tag: true };
+    let (files, renames) = crate::generate_with_renames(&colliding_ir(), None, &common("@demo/client"), &config).unwrap();
+    let file = |name: &str| &files.iter().find(|file| file.path.ends_with(name)).unwrap().contents;
+    let models = file("models.ts");
+    for expected in [
+        // Models named like a global keep their name: the client reaches them as `models.X`.
+        "export interface Response {",
+        "export interface Error {",
+        // `Record` is used by models.ts itself and `ApiClient` is exported next to the models.
+        "export interface RecordModel {",
+        "export interface ApiClientModel {",
+        "  labels?: Record<string, string>;",
+        "export interface UserProfile {",
+        "export interface UserProfile2 {",
+    ] {
+        assert!(models.contains(expected), "missing {expected:?} in:\n{models}");
+    }
+    let client = file("client.ts");
+    for expected in [
+        "import type * as models from \"./models\";",
+        // The class keeps its constructor and fields; the operations move.
+        "  constructor(options: ApiClientOptions) {",
+        "  async constructor_(params: ConstructorParams, requestOptions?: RequestOptions): Promise<models.Response> {",
+        "  async baseUrl_(params: BaseUrlParams,",
+        "  async _constructorRaw(params: ConstructorParams,",
+        // Inputs are read as properties, so no parameter name becomes a binding.
+        "    const path = `/things/${params.id}`;",
+        "      baseQuery.set(\"String\", String(params.String));",
+        "      baseQuery.set(\"let\", String(params.let));",
+        "      baseQuery.set(\"arguments\", String(params.arguments));",
+        "    requestInit.body = JSON.stringify(params.body);",
+        // The method keeps `things`; the tag group's property moves.
+        "  async things(params: ThingsParams,",
+        "  readonly things2 = {",
+        "    constructor_: this.constructor_.bind(this),",
+        // An input type must not shadow the global the client constructs.
+        "URLSearchParams2",
+        "new URLSearchParams();",
+    ] {
+        assert!(client.contains(expected), "missing {expected:?} in:\n{client}");
+    }
+    let params = file("params.ts");
+    assert!(params.contains("  body: models.RecordModel;"), "{params}");
+    let renamed: Vec<_> = renames.iter().map(|r| (r.subject.as_str(), r.identifier.as_str(), r.reserved)).collect();
+    assert_eq!(renamed, [
+        ("ApiClient", "ApiClientModel", true),
+        ("Record", "RecordModel", true),
+        ("user_profile", "UserProfile2", false),
+        ("baseUrl", "baseUrl_", true),
+        ("constructor", "constructor_", true),
+        ("things", "things2", false),
+    ]);
+
+    if std::process::Command::new("tsc").arg("--version").output().is_ok() {
+        let dir = tempdir().unwrap();
+        for file in &files {
+            let path = dir.path().join(&file.path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, &file.contents).unwrap();
+        }
+        let output = std::process::Command::new("tsc")
+            .args(["--noEmit", "-p", "tsconfig.json"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    }
+}
+
+#[test]
+fn healthy_specifications_are_emitted_without_renames() {
+    let (_, renames) = crate::generate_with_renames(&sample_ir(), None, &common("@demo/client"), &TargetConfig::default()).unwrap();
+    assert_eq!(renames, []);
 }

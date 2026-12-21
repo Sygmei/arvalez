@@ -2,13 +2,13 @@
 {%- set pg = op.attributes.arvalez_pagination -%}
 {%- set position_field = op.input_fields | nth(n=pg.position_index) -%}
 {%- set size_field = op.input_fields | nth(n=pg.size_index) -%}
-{%- set method_name = op.name | go_exported -%}
+{%- set method_name = op.names.method -%}
 {%- set item_type = pg.item_type | go_type -%}
-// {{ method_name }}Paginator starts at the configured initial page/offset (or no cursor).
+// {{ op.names.paginator }} starts at the configured initial page/offset (or no cursor).
 // Pagination position inputs are managed internally. Page size comes from params,
 // then request options, falling back to the configured default. No request is made
 // until Next is called. The caller's params and request options are not modified.
-func (c *{{ receiver_type }}) {{ method_name }}Paginator(ctx context.Context, params *{{ op.params_type }}, opts ...RequestOption) *Paginator[{{ item_type }}] {
+func (c *{{ receiver_type }}) {{ op.names.paginator }}(ctx context.Context, params *{{ op.params_type }}, opts ...RequestOption) *Paginator[{{ item_type }}] {
     p := &Paginator[{{ item_type }}]{}
     var inputs {{ op.params_type }}
     if params != nil { inputs = *params }
@@ -70,7 +70,7 @@ func (c *{{ receiver_type }}) {{ method_name }}Paginator(ctx context.Context, pa
 {% endif %}
         requestOptions.Query.Set({{ pg.position_name | go_string }}, strconv.FormatInt(state.position, 10))
 {% endif %}
-        response, err := c.execute{{ method_name }}(ctx, &inputs, &requestOptions)
+        response, err := c.{{ op.names.execute }}(ctx, &inputs, &requestOptions)
         if err != nil { return nil, false, err }
         defer response.Body.Close()
         if err := {{ client_expression }}.handleError(response, &requestOptions); err != nil { return nil, false, err }
@@ -87,10 +87,10 @@ func (c *{{ receiver_type }}) {{ method_name }}Paginator(ctx context.Context, pa
     return p
 }
 
-// {{ method_name }}Collect collects every page. On any failure it returns nil
+// {{ op.names.collect }} collects every page. On any failure it returns nil
 // and the error; use the paginator to process pages incrementally instead.
-func (c *{{ receiver_type }}) {{ method_name }}Collect(ctx context.Context, params *{{ op.params_type }}, opts ...RequestOption) ([]{{ item_type }}, error) {
-    p := c.{{ method_name }}Paginator(ctx, params, opts...)
+func (c *{{ receiver_type }}) {{ op.names.collect }}(ctx context.Context, params *{{ op.params_type }}, opts ...RequestOption) ([]{{ item_type }}, error) {
+    p := c.{{ op.names.paginator }}(ctx, params, opts...)
     items := make([]{{ item_type }}, 0)
     for p.Next() { items = append(items, p.Items()...) }
     if err := p.Err(); err != nil { return nil, err }

@@ -1,9 +1,9 @@
-{%- set operation = operation | ts_operation(types=input_types) -%}
-{%- set raw_method_name = operation.name | ts_raw_method -%}
-{%- set method_name = operation.name | ts_id -%}
+{%- set operation = operation | ts_operation(types=input_types, models="models.") -%}
+{%- set raw_method_name = operation.names.raw -%}
+{%- set method_name = operation.names.method -%}
 {%- set args_sig = operation | ts_args_sig -%}
 {%- set fwd_args = operation | ts_fwd_args -%}
-{%- set return_type = operation | ts_return_type -%}
+{%- set return_type = operation | ts_return_type(models="models.") -%}
 {%- set response_encoding = operation | ts_response_encoding -%}
 {%- set summary = operation.attributes.summary | default(value="") | trim -%}
 {%- set doc_params = operation.params | ts_doc_params -%}
@@ -30,42 +30,39 @@
    */
 {%- endif %}
   async {{ raw_method_name }}({{ args_sig }}): Promise<Response> {
-{%- for field in operation.input_fields %}
-    const {{ field.identifier }} = {{ operation.params_identifier }}.{{ field.identifier }};
-{%- endfor %}
-    const {{ operation.path_identifier }} = {{ operation.path | ts_path }};
+    const {{ operation.path_identifier }} = {{ operation.accessor_path | ts_path }};
 {%- for param in path_params %}{%- if param.attributes.content_encoding %}
-    validateStringEncoding({{ param.identifier | default(value=param.name) }}, "{{ param.attributes.content_encoding }}", "path parameter `{{ param.name }}`", this.validateContentEncodings, {{ operation.request_options_identifier }});
+    validateStringEncoding({{ param.accessor }}, "{{ param.attributes.content_encoding }}", "path parameter `{{ param.name }}`", this.validateContentEncodings, {{ operation.request_options_identifier }});
 {%- endif %}{%- endfor %}
 {%- for param in query_params %}{%- if param.required and param.attributes.content_encoding %}
-    validateStringEncoding({{ param.identifier | default(value=param.name) }}, "{{ param.attributes.content_encoding }}", "query parameter `{{ param.name }}`", this.validateContentEncodings, {{ operation.request_options_identifier }});
+    validateStringEncoding({{ param.accessor }}, "{{ param.attributes.content_encoding }}", "query parameter `{{ param.name }}`", this.validateContentEncodings, {{ operation.request_options_identifier }});
 {%- endif %}{%- endfor %}
 {%- for param in header_params %}{%- if param.required and param.attributes.content_encoding %}
-    validateStringEncoding({{ param.identifier | default(value=param.name) }}, "{{ param.attributes.content_encoding }}", "header `{{ param.name }}`", this.validateContentEncodings, {{ operation.request_options_identifier }});
+    validateStringEncoding({{ param.accessor }}, "{{ param.attributes.content_encoding }}", "header `{{ param.name }}`", this.validateContentEncodings, {{ operation.request_options_identifier }});
 {%- endif %}{%- endfor %}
 {%- if operation.request_body and operation.request_body.required and operation.request_body.attributes.content_encoding %}
-    validateStringEncoding({{ operation.body_identifier }}, "{{ operation.request_body.attributes.content_encoding }}", "request body", this.validateContentEncodings, {{ operation.request_options_identifier }});
+    validateStringEncoding({{ operation.body_accessor }}, "{{ operation.request_body.attributes.content_encoding }}", "request body", this.validateContentEncodings, {{ operation.request_options_identifier }});
 {%- endif %}
 {%- if query_params | length > 0 %}
     const {{ operation.base_query_identifier }} = new URLSearchParams();
 {%- for param in query_params %}
 {%- if param.type_ref.kind == "array" %}
 {%- set encoding = param | array_encoding %}
-    if ({{ param.identifier | default(value=param.name) }}?.length) {
+    if ({{ param.accessor }}?.length) {
 {%- if encoding.explode %}
-      {{ param.identifier | default(value=param.name) }}.forEach(value => {{ operation.base_query_identifier }}.append("{{ param.name }}", String(value)));
+      {{ param.accessor }}.forEach(value => {{ operation.base_query_identifier }}.append("{{ param.name }}", String(value)));
 {%- else %}
-      {{ operation.base_query_identifier }}.set("{{ param.name }}", {{ param.identifier | default(value=param.name) }}.map(String).join({{ encoding.delimiter }}));
+      {{ operation.base_query_identifier }}.set("{{ param.name }}", {{ param.accessor }}.map(String).join({{ encoding.delimiter }}));
 {%- endif %}
     }
 {%- elif param.required %}
-    {{ operation.base_query_identifier }}.set("{{ param.name }}", String({{ param.identifier | default(value=param.name) }}));
+    {{ operation.base_query_identifier }}.set("{{ param.name }}", String({{ param.accessor }}));
 {%- else %}
-    if ({{ param.identifier | default(value=param.name) }} !== undefined) {
+    if ({{ param.accessor }} !== undefined) {
 {%- if param.attributes.content_encoding %}
-      validateStringEncoding({{ param.identifier | default(value=param.name) }}, "{{ param.attributes.content_encoding }}", "query parameter `{{ param.name }}`", this.validateContentEncodings, {{ operation.request_options_identifier }});
+      validateStringEncoding({{ param.accessor }}, "{{ param.attributes.content_encoding }}", "query parameter `{{ param.name }}`", this.validateContentEncodings, {{ operation.request_options_identifier }});
 {%- endif %}
-      {{ operation.base_query_identifier }}.set("{{ param.name }}", String({{ param.identifier | default(value=param.name) }}));
+      {{ operation.base_query_identifier }}.set("{{ param.name }}", String({{ param.accessor }}));
     }
 {%- endif %}
 {%- endfor %}
@@ -78,21 +75,21 @@
 {%- for param in header_params %}
 {%- if param.type_ref.kind == "array" %}
 {%- set encoding = param | array_encoding %}
-    if ({{ param.identifier | default(value=param.name) }}?.length) {
+    if ({{ param.accessor }}?.length) {
 {%- if encoding.explode %}
-      {{ param.identifier | default(value=param.name) }}.forEach(value => {{ operation.headers_identifier }}.append("{{ param.name }}", String(value)));
+      {{ param.accessor }}.forEach(value => {{ operation.headers_identifier }}.append("{{ param.name }}", String(value)));
 {%- else %}
-      {{ operation.headers_identifier }}.set("{{ param.name }}", {{ param.identifier | default(value=param.name) }}.map(String).join({{ encoding.delimiter }}));
+      {{ operation.headers_identifier }}.set("{{ param.name }}", {{ param.accessor }}.map(String).join({{ encoding.delimiter }}));
 {%- endif %}
     }
 {%- elif param.required %}
-    {{ operation.headers_identifier }}.set("{{ param.name }}", String({{ param.identifier | default(value=param.name) }}));
+    {{ operation.headers_identifier }}.set("{{ param.name }}", String({{ param.accessor }}));
 {%- else %}
-    if ({{ param.identifier | default(value=param.name) }} !== undefined) {
+    if ({{ param.accessor }} !== undefined) {
 {%- if param.attributes.content_encoding %}
-      validateStringEncoding({{ param.identifier | default(value=param.name) }}, "{{ param.attributes.content_encoding }}", "header `{{ param.name }}`", this.validateContentEncodings, {{ operation.request_options_identifier }});
+      validateStringEncoding({{ param.accessor }}, "{{ param.attributes.content_encoding }}", "header `{{ param.name }}`", this.validateContentEncodings, {{ operation.request_options_identifier }});
 {%- endif %}
-      {{ operation.headers_identifier }}.set("{{ param.name }}", String({{ param.identifier | default(value=param.name) }}));
+      {{ operation.headers_identifier }}.set("{{ param.name }}", String({{ param.accessor }}));
     }
 {%- endif %}
 {%- endfor %}
@@ -110,23 +107,23 @@
 {%- set body_kind = operation.request_body.media_type | ts_body_kind %}
 {%- if operation.request_body.required %}
 {%- if body_kind == "json" %}
-    {{ operation.request_init_identifier }}.body = JSON.stringify({{ operation.body_identifier }});
+    {{ operation.request_init_identifier }}.body = JSON.stringify({{ operation.body_accessor }});
 {%- elif body_kind == "form" %}
-    {{ operation.request_init_identifier }}.body = toFormData({{ operation.body_identifier }} as unknown as Record<string, unknown>);
+    {{ operation.request_init_identifier }}.body = toFormData({{ operation.body_accessor }} as unknown as Record<string, unknown>);
 {%- else %}
-    {{ operation.request_init_identifier }}.body = {{ operation.body_identifier }} as BodyInit;
+    {{ operation.request_init_identifier }}.body = {{ operation.body_accessor }} as BodyInit;
 {%- endif %}
 {%- else %}
-    if ({{ operation.body_identifier }} !== undefined) {
+    if ({{ operation.body_accessor }} !== undefined) {
 {%- if operation.request_body.attributes.content_encoding %}
-      validateStringEncoding({{ operation.body_identifier }}, "{{ operation.request_body.attributes.content_encoding }}", "request body", this.validateContentEncodings, {{ operation.request_options_identifier }});
+      validateStringEncoding({{ operation.body_accessor }}, "{{ operation.request_body.attributes.content_encoding }}", "request body", this.validateContentEncodings, {{ operation.request_options_identifier }});
 {%- endif %}
 {%- if body_kind == "json" %}
-      {{ operation.request_init_identifier }}.body = JSON.stringify({{ operation.body_identifier }});
+      {{ operation.request_init_identifier }}.body = JSON.stringify({{ operation.body_accessor }});
 {%- elif body_kind == "form" %}
-      {{ operation.request_init_identifier }}.body = toFormData({{ operation.body_identifier }} as unknown as Record<string, unknown>);
+      {{ operation.request_init_identifier }}.body = toFormData({{ operation.body_accessor }} as unknown as Record<string, unknown>);
 {%- else %}
-      {{ operation.request_init_identifier }}.body = {{ operation.body_identifier }} as BodyInit;
+      {{ operation.request_init_identifier }}.body = {{ operation.body_accessor }} as BodyInit;
 {%- endif %}
     }
 {%- endif %}

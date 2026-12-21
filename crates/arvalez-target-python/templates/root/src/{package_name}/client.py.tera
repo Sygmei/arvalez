@@ -25,10 +25,31 @@ from {{ package_name }}.utils import (
     validate_string_encoding,
 )
 
+# Generated methods use these private aliases, so a parameter named like one
+# of the public names (`quote`, `str`, `warnings`, ...) cannot shadow it.
+import warnings as _warnings
+from builtins import bool as _bool, isinstance as _isinstance, str as _str
+from urllib.parse import quote as _quote
+from {{ package_name }}.utils import (
+    apply_request_options as _apply_request_options,
+    handle_error as _handle_error,
+    parse_response as _parse_response,
+    serialize_body as _serialize_body,
+    serialize_multipart_body as _serialize_multipart_body,
+    validate_string_encoding as _validate_string_encoding,
+)
+
 
 {% set pagination_mini = false %}
 class _BaseApiClient:
 {% include "partials/pagination_class.py.tera" %}
+    # Response types are resolved here, outside the methods, where no
+    # parameter can be named like `models` or a builtin type.
+    _arvalez_response_types: dict[str, Any] = {
+{% for response_op in operations %}{% set response_type = response_op | py_return_type %}{% if response_type.has_result %}
+        {{ response_op.id | json_encode }}: {{ response_type.parse_expression }},
+{% endif %}{% endfor %}
+    }
     _on_error: ErrorHandler
     _validate_content_encodings: bool
 

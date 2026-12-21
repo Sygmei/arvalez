@@ -554,15 +554,143 @@ fn generated_pagination_compiles_and_runs() {
     }
 }
 
+/// Formats and vets a generated package. Returns `false` when Go is missing.
+fn vets(files: &[crate::GeneratedFile]) -> bool {
+    if Command::new("go").arg("version").output().is_err() {
+        return false;
+    }
+    let dir = tempdir().unwrap();
+    write_go_package(dir.path(), files).unwrap();
+    let output = Command::new("go").args(["vet", "./..."]).current_dir(dir.path())
+        .env("GOCACHE", std::env::temp_dir().join("arvalez-pagination-go-cache"))
+        .output().unwrap();
+    assert!(output.status.success(), "go vet:\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    true
+}
+
+fn contents(files: &[crate::GeneratedFile]) -> String {
+    files.iter().map(|file| file.contents.as_str()).collect::<Vec<_>>().join("\n")
+}
+
 #[test]
-fn pagination_helper_collisions_fail_generation() {
+fn pagination_helper_collisions_are_renamed() {
     let (mut ir, common) = pagination_fixture();
     let mut collision = ir.operations[0].clone();
     collision.name = "PageZeroCollect".into();
     collision.id = "collision".into();
     ir.operations.push(collision);
-    assert!(generate_go_package(&ir, None, &common, &TargetConfig::default()).is_err());
-    ir.operations.pop();
     ir.models.push(arvalez_ir::Model::new("paginator", "Paginator"));
-    assert!(generate_go_package(&ir, None, &common, &TargetConfig::default()).is_err());
+    let (files, renames) = crate::generate_go_package_with_renames(&ir, None, &common, &TargetConfig::default()).unwrap();
+    let text = contents(&files);
+    // The operation keeps its public name; the other operation's helper moves.
+    assert!(text.contains("func (c *Client) PageZeroCollect(ctx context.Context, params *PageZeroCollectParams,"));
+    assert!(text.contains("func (c *Client) PageZeroCollect2(ctx context.Context, params *PageZeroParams,"));
+    assert!(text.contains("p := c.PageZeroPaginator(ctx, params, opts...)"));
+    assert!(text.contains("type PaginatorModel struct"));
+    assert!(text.contains("type Paginator[T any] struct"));
+    let renamed: Vec<_> = renames.iter().map(|r| (r.subject.as_str(), r.identifier.as_str())).collect();
+    assert_eq!(renamed, [("Paginator", "PaginatorModel"), ("PageZero (collect)", "PageZeroCollect2")]);
+    vets(&files);
+}
+
+fn colliding_ir() -> CoreIr {
+    let string = json!({"kind": "primitive", "name": "string"});
+    let model = |name: &str, fields: &[&str]| json!({
+        "id": format!("model.{name}"), "name": name, "kind": "object",
+        "fields": fields.iter().map(|field| json!({"name": field, "type_ref": string, "optional": true})).collect::<Vec<_>>(),
+    });
+    let operation = |name: &str, tags: &[&str]| json!({
+        "id": format!("operation.{name}"), "name": name, "method": "get", "path": format!("/{name}"),
+        "responses": [{"status": "200", "media_type": "application/json", "type_ref": {"kind": "named", "name": "Client"}}],
+        "attributes": {"tags": tags},
+    });
+    serde_json::from_value(json!({
+        "models": [
+            model("Client", &["userId", "user_id", "name"]),
+            model("NewClient", &[]),
+            model("user_profile", &[]),
+            model("UserProfile", &[]),
+            model("PetsService", &[]),
+        ],
+        "operations": [
+            operation("getThing", &["pets"]),
+            operation("get_thing", &["pets"]),
+            operation("getThingRaw", &["pets"]),
+            operation("scan", &[]),
+            operation("pets", &[]),
+            operation("listAdmins", &["user-admin"]),
+            operation("listOthers", &["user admin"]),
+        ],
+    })).unwrap()
+}
+
+#[test]
+fn specification_names_never_collide_with_the_runtime_or_each_other() {
+    let (files, renames) = crate::generate_go_package_with_renames(
+        &colliding_ir(), None, &default_common(), &TargetConfig::default()).unwrap();
+    let text = contents(&files);
+    for expected in [
+        // The runtime keeps its names; the schemas move.
+        "type Client struct {\n\tbaseURL",
+        "func NewClient(baseURL string, options *ClientOptions) *Client {",
+        "type ClientModel struct {",
+        "type NewClientModel struct {",
+        // Two schemas with one Go name: the exact spelling keeps it.
+        "type UserProfile struct {",
+        "type UserProfile2 struct {",
+        "// UserProfile2 is the generated representation of UserProfile2.",
+        // Two fields with one Go name keep their own JSON keys.
+        "\tUserID *string `json:\"userId,omitempty\"`",
+        "\tUserID2 *string `json:\"user_id,omitempty\"`",
+        "func (p *ClientModel) WithUserID2(value string) *ClientModel {",
+        // Operations keep their public names before any helper is named.
+        "func (c *Client) GetThing(ctx context.Context, params *GetThingParams,",
+        "func (c *Client) GetThingRaw(ctx context.Context, params *GetThingRawParams, opts ...RequestOption) (*ClientModel, error) {",
+        "func (c *Client) GetThingRaw2(ctx context.Context, params *GetThingParams, opts ...RequestOption) (*http.Response, error) {",
+        "func (c *Client) GetThing2(ctx context.Context, params *GetThingParams2,",
+        "func (c *Client) GetThing2Raw(ctx context.Context, params *GetThingParams2,",
+        "func (c *Client) executeGetThing2(ctx context.Context, params *GetThingParams2,",
+        // `go vet` only accepts Scan with its standard library signature.
+        "func (c *Client) ScanOperation(ctx context.Context, params *ScanParams,",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+    }
+    let renamed: Vec<_> = renames.iter().map(|r| (r.subject.as_str(), r.identifier.as_str(), r.reserved)).collect();
+    assert_eq!(renamed, [
+        ("Client", "ClientModel", true),
+        ("NewClient", "NewClientModel", true),
+        ("user_profile", "UserProfile2", false),
+        ("Client.user_id", "UserID2", false),
+        ("get_thing", "GetThing2", false),
+        ("scan", "ScanOperation", true),
+        ("getThing (raw)", "GetThingRaw2", false),
+    ]);
+    vets(&files);
+
+    let grouped = TargetConfig { group_by_tag: true, ..Default::default() };
+    let (files, _) = crate::generate_go_package_with_renames(&colliding_ir(), None, &default_common(), &grouped).unwrap();
+    let text = contents(&files);
+    for expected in [
+        // The untagged method keeps `Pets`; the tag accessor and its struct move.
+        "func (c *Client) Pets(ctx context.Context, params *PetsParams,",
+        "\tPets2 *Pets2Service",
+        "type PetsService struct {",
+        // Two tags with one Go name.
+        "\tUserAdmin *UserAdminService",
+        "\tUserAdmin2 *UserAdmin2Service",
+        "func (s *UserAdminService) ListOthers(",
+        "func (s *UserAdmin2Service) ListAdmins(",
+        // Each service has its own methods, so only siblings collide.
+        "func (s *Pets2Service) GetThing2(",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+    }
+    vets(&files);
+}
+
+#[test]
+fn healthy_specifications_are_emitted_without_renames() {
+    let (_, renames) = crate::generate_go_package_with_renames(
+        &sample_ir(), None, &default_common(), &TargetConfig::default()).unwrap();
+    assert_eq!(renames, []);
 }

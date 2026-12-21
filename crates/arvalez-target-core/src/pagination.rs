@@ -503,6 +503,14 @@ pub fn validate_pagination_helper_names(
     if !enabled {
         return Ok(false);
     }
+    // Operations that went through a target's naming pass already have
+    // distinct helper names; only unprepared IR is checked here.
+    if operations
+        .iter()
+        .all(|op| !op["attributes"][crate::NAMES].is_null())
+    {
+        return Ok(true);
+    }
     let mut names: std::collections::HashSet<String> = operations
         .iter()
         .map(|op| sanitize(op["name"].as_str().unwrap_or_default()))

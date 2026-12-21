@@ -1,9 +1,8 @@
-{%- set operation = operation | ts_operation(types=input_types) -%}
+{%- set operation = operation | ts_operation(types=input_types, models="models.") -%}
 {%- set pg = operation.attributes.arvalez_pagination -%}
 {%- set pos = operation.input_fields | nth(n=pg.position_index) -%}
 {%- set size = operation.input_fields | nth(n=pg.size_index) -%}
-{%- set method = operation.name | ts_id -%}
-{%- set item = pg.item_type | ts_type -%}
+{%- set item = pg.item_type | ts_type(models="models.") -%}
 {%- set_global required_filters = false -%}
 {%- for field in operation.input_fields -%}
 {%- if field.required and loop.index0 != pg.position_index and loop.index0 != pg.size_index -%}
@@ -11,13 +10,13 @@
 {%- endif -%}
 {%- endfor -%}
   /** Fetch typed pages lazily from the configured starting position. */
-  {{ method }}Paginator(params: Omit<{{ operation.params_type }}, {{ pos.identifier | json_encode }} | {{ size.identifier | json_encode }}> & { {{ size.identifier }}?: number }{% if not required_filters %} = {}{% endif %}, requestOptions?: RequestOptions): AsyncGenerator<({{ item }})[], void, unknown> {
+  {{ operation.names.paginator }}(params: Omit<{{ operation.params_type }}, {{ pos.identifier | json_encode }} | {{ size.identifier | json_encode }}> & { {{ size.identifier }}?: number }{% if not required_filters %} = {}{% endif %}, requestOptions?: RequestOptions): AsyncGenerator<({{ item }})[], void, unknown> {
     const inputs = {...params};
     const spec = {{ pg | json_encode }};
     return _arvalezPaginate<{{ item }}>(
       spec, inputs.{{ size.identifier }}, requestOptions,
       async (position, size, options) => {
-        const response = await this.{{ operation.name | ts_raw_method }}({
+        const response = await this.{{ operation.names.raw }}({
           ...inputs, {{ pos.identifier }}: position as {% if pg.settings.strategy == "cursor" %}string | undefined{% else %}number{% endif %}, {{ size.identifier }}: size,
         }, options);
         try {
@@ -31,9 +30,9 @@
   }
 
   /** Collect all items; any failed page rejects the promise. */
-  async {{ method }}Collect(params: Omit<{{ operation.params_type }}, {{ pos.identifier | json_encode }} | {{ size.identifier | json_encode }}> & { {{ size.identifier }}?: number }{% if not required_filters %} = {}{% endif %}, requestOptions?: RequestOptions): Promise<({{ item }})[]> {
+  async {{ operation.names.collect }}(params: Omit<{{ operation.params_type }}, {{ pos.identifier | json_encode }} | {{ size.identifier | json_encode }}> & { {{ size.identifier }}?: number }{% if not required_filters %} = {}{% endif %}, requestOptions?: RequestOptions): Promise<({{ item }})[]> {
     const items: ({{ item }})[] = [];
-    for await (const page of this.{{ method }}Paginator(params, requestOptions)) {
+    for await (const page of this.{{ operation.names.paginator }}(params, requestOptions)) {
       for (const item of page) items.push(item);
     }
     return items;

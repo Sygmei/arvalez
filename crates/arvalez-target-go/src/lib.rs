@@ -5,6 +5,7 @@
 //! code-structure decisions live in the Tera templates.
 //! [`declare_target!`] wires the static parts together.
 
+mod names;
 mod sanitize;
 mod pagination;
 #[cfg(test)]
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tera::Tera;
 
+pub use names::{Names, names, resolve_model_names};
 use sanitize::{sanitize_exported_identifier, sanitize_identifier, sanitize_package_name};
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -68,8 +70,7 @@ pub const TEMPLATES: &[(&str, &str)] = &[
 pub fn register_filters(tera: &mut Tera) {
     pagination::register_filters(tera);
     tera.register_filter("go_input_types", |v: &Value, _: &HashMap<String, Value>| {
-        Ok(arvalez_target_core::operation_input_type_names(v, sanitize_exported_identifier,
-            &["Client", "ClientOptions", "RequestOptions", "RequestOption", "ErrorHandler", "APIError", "Nullable", "NewNullable", "Null", "WithRequestOptions", "SDKVersion"]))
+        Ok(arvalez_target_core::operation_input_type_names(v, sanitize_exported_identifier, names::RESERVED_TYPES))
     });
     tera.register_filter("go_operation", |v: &Value, args: &HashMap<String, Value>| {
         let mut operation = operation_with_locals(v, &[
@@ -98,6 +99,7 @@ pub fn register_filters(tera: &mut Tera) {
         operation["path"] = v["path"].clone();
         let names = args.get("types").ok_or_else(|| tera::Error::msg("go_operation requires types=ir | go_input_types"))?;
         operation["params_type"] = names[v["id"].as_str().unwrap_or("")].clone();
+        operation["names"] = operation_names(v);
         add_operation_inputs(&mut operation);
         Ok(operation)
     });
@@ -112,7 +114,7 @@ pub fn register_filters(tera: &mut Tera) {
     tera.register_filter("go_model_inputs", |v: &Value, _: &HashMap<String, Value>| {
         let mut fields = v["fields"].as_array().cloned().unwrap_or_default();
         for field in &mut fields {
-            field["field_name"] = Value::String(sanitize_exported_identifier(field["name"].as_str().unwrap_or("")));
+            field["field_name"] = Value::String(field_name(field));
             let ty = go_type_from_value(&field["type_ref"]);
             let field_ty = go_field_type(field);
             field["native_nullable"] = Value::Bool(field["nullable"] == true && field["attributes"][arvalez_target_core::ALWAYS_PRESENT] == true);
@@ -122,6 +124,10 @@ pub fn register_filters(tera: &mut Tera) {
         }
         allocate_setter_names(&mut fields);
         Ok(Value::Array(fields))
+    });
+    // {{ field | go_field_name }} → the struct field name, unique within its model
+    tera.register_filter("go_field_name", |v: &Value, _: &HashMap<String, Value>| {
+        Ok(Value::String(field_name(v)))
     });
     // {{ "get_widget" | go_exported }} → "GetWidget"
     tera.register_filter("go_exported", |v: &Value, _: &HashMap<String, Value>| {
@@ -230,6 +236,30 @@ pub fn model_identifier(name: &str) -> String {
 pub fn model_value_type(type_ref: &arvalez_ir::TypeRef, package: &str) -> String {
     let prefix = if package.is_empty() { String::new() } else { format!("{package}.") };
     go_type_with_prefix(&serde_json::to_value(type_ref).expect("serializable type"), &prefix)
+}
+
+/// The struct field name the standard Go SDK templates emit for a model field.
+pub fn model_field_identifier(field: &arvalez_ir::Field) -> String {
+    field_name(&serde_json::to_value(field).expect("serializable field"))
+}
+
+fn field_name(field: &Value) -> String {
+    arvalez_target_core::field_identifier(field, sanitize_exported_identifier)
+}
+
+/// The method names of an operation view: the allocated ones, or the names
+/// derived from the operation alone when the IR was not prepared for Go.
+fn operation_names(op: &Value) -> Value {
+    let stored = |key: &str| arvalez_target_core::operation_name(op, key).map(str::to_owned);
+    let method = stored("method")
+        .unwrap_or_else(|| sanitize_exported_identifier(op["name"].as_str().unwrap_or("")));
+    json!({
+        "raw": stored("raw").unwrap_or_else(|| format!("{method}Raw")),
+        "execute": stored("execute").unwrap_or_else(|| format!("execute{method}")),
+        "paginator": stored("paginator").unwrap_or_else(|| format!("{method}Paginator")),
+        "collect": stored("collect").unwrap_or_else(|| format!("{method}Collect")),
+        "method": method,
+    })
 }
 
 /// Whether the generated SDK field wraps its underlying value in a pointer.
@@ -552,8 +582,11 @@ fn build_tag_groups(ops: &Value) -> Value {
     }
     Value::Array(
         groups.into_iter().map(|(tag, ops)| {
-            let field_name = sanitize_exported_identifier(&tag);
-            let struct_name = format!("{field_name}Service");
+            let group = &ops[0]["attributes"][arvalez_target_core::GROUP];
+            let field_name = group["field_name"].as_str().map(str::to_owned)
+                .unwrap_or_else(|| sanitize_exported_identifier(&tag));
+            let struct_name = group["struct_name"].as_str().map(str::to_owned)
+                .unwrap_or_else(|| format!("{field_name}Service"));
             json!({ "tag": tag, "field_name": field_name, "struct_name": struct_name, "operations": ops })
         }).collect(),
     )
@@ -573,6 +606,16 @@ pub fn generate_go_package(
     generate(ir, template_dir, common, config)
 }
 
+/// [`generate_go_package`] plus the names emitted under another identifier.
+pub fn generate_go_package_with_renames(
+    ir: &CoreIr,
+    template_dir: Option<&std::path::Path>,
+    common: &CommonConfig,
+    config: &TargetConfig,
+) -> Result<(Vec<GeneratedFile>, Vec<arvalez_target_core::Rename>)> {
+    generate_with_renames(ir, template_dir, common, config)
+}
+
 pub use arvalez_target_core::write_files as write_go_package;
 
 arvalez_target_core::declare_target! {
@@ -581,4 +624,5 @@ arvalez_target_core::declare_target! {
     filters:   register_filters,
     model_target: arvalez_target_core::ModelTarget::Go,
     model_identifier: model_identifier,
+    names: names,
 }

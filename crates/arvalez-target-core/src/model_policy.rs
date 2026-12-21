@@ -430,6 +430,18 @@ pub fn prepare_generation_ir(
     target: ModelTarget,
     identifier: fn(&str) -> String,
 ) -> Result<CoreIr> {
+    Ok(prepare_named_generation_ir(ir, common, target, identifier, &crate::KeepNames)?.0)
+}
+
+/// [`prepare_generation_ir`] followed by the target's identifier allocation.
+/// Returns the names that are emitted under a different identifier than usual.
+pub fn prepare_named_generation_ir(
+    ir: &CoreIr,
+    common: &crate::CommonConfig,
+    target: ModelTarget,
+    identifier: fn(&str) -> String,
+    names: &dyn crate::TargetNames,
+) -> Result<(CoreIr, Vec<crate::Rename>)> {
     let mut prepared = prepare_response_models(ir, &common.models, target, identifier)?;
     let pagination = crate::resolve_pagination(&prepared, &common.pagination)?;
     for op in &mut prepared.operations {
@@ -439,12 +451,16 @@ pub fn prepare_generation_ir(
             op.attributes.insert(crate::PAGINATION.into(), serde_json::to_value(resolved)?);
         }
     }
+    // Names are allocated over every operation so that skipping deprecated
+    // ones never renames the rest.
+    let mut renames = Vec::new();
+    names.resolve(&mut prepared, &mut renames)?;
     if common.skip_deprecated_operations {
         prepared
             .operations
             .retain(|op| op.attributes.get("deprecated").and_then(Value::as_bool) != Some(true));
     }
-    Ok(prepared)
+    Ok((prepared, renames))
 }
 
 #[cfg(test)]
